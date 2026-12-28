@@ -29,7 +29,9 @@ jobs:
         run: |
           export LABDECK_TEST_CODEX="$RUNNER_TEMP/cli/node_modules/.bin/codex"
           "$LABDECK_TEST_CODEX" --version
-          cargo test -p labdeck --locked --test codex_cli -- --ignored --nocapture
+          for pass in 1 2 3; do
+            cargo test -p labdeck --locked --test codex_cli -- --ignored --nocapture
+          done
       - name: Chat and workspace changes
         if: always()
-        run: cargo test -p labdeck --locked --test conversation_api --test programs --no-fail-fast
+        run: cargo test -p labdeck --locked --lib --test conversation_api --test programs --no-fail-fast
