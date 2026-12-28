@@ -1,0 +1,42 @@
+name: First steps on a private lab server
+on:
+  push:
+    branches: [ci/first-steps]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: sudo apt-get install -y tmux musl-tools
+      - name: Build the embedded page
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright install chromium
+      - name: Check session creation
+        run: cargo test -p labdeck --target x86_64-unknown-linux-musl --test tmux_api
+      - name: Test first use on phones and tablets
+        run: |
+          cargo build -p labdeck --target x86_64-unknown-linux-musl
+          export LABDECK_E2E_BINARY="$PWD/target/x86_64-unknown-linux-musl/debug/labdeck"
+          cd web
+          npx playwright test --project=phone --project=tablet e2e/guide.spec.ts e2e/login.spec.ts e2e/desktop.spec.ts e2e/sessions.spec.ts --workers=2 --max-failures=5
