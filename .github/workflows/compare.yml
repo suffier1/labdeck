@@ -1,0 +1,61 @@
+name: Compare labdeck memory and range reads
+on:
+  push:
+    branches: [ci/measure-labdeck]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+      LABDECK_BENCH: 1
+      LABDECK_BENCH_SECONDS: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: before
+          repository: OR0T/labdeck
+          ref: b57a45d32571ae0301b4be9d3518bb8a1530c6bc
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: after/web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get install -y tmux musl-tools
+      - name: Build both snapshots on the same host
+        run: |
+          for repo in before after; do
+            (cd "$repo/web" && npm ci --no-audit --no-fund && npm run build > "$RUNNER_TEMP/$repo.log")
+            (cd "$repo" && cargo build --locked -p labdeck --target x86_64-unknown-linux-musl)
+          done
+          cd after/web && npx playwright install chromium
+      - name: Measure range reads from a 2 MiB PDF
+        run: |
+          root="$PWD"
+          cd after/web
+          for repo in before after; do
+            echo "$repo"
+            export LABDECK_E2E_BINARY="$root/$repo/target/x86_64-unknown-linux-musl/debug/labdeck"
+            npx playwright test --project=tablet e2e/io-bench.spec.ts --workers=1 --repeat-each=3
+          done
+      - name: Compare the same server window and ten-window desktop
+        if: always()
+        run: |
+          set -o pipefail
+          root="$PWD"
+          cd after/web
+          for repo in before after; do
+            export LABDECK_E2E_BINARY="$root/$repo/target/x86_64-unknown-linux-musl/debug/labdeck"
+            npx playwright test --project=tablet e2e/memory-bench.spec.ts --grep 'server screen alone|a whole desktop, dom' --workers=1 --repeat-each=2 | tee "$RUNNER_TEMP/$repo.mem"
+          done
+          node scripts/memory-report.mjs "$RUNNER_TEMP/before.mem" "$RUNNER_TEMP/after.mem" | tee -a "$GITHUB_STEP_SUMMARY"
