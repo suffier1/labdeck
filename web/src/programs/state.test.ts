@@ -65,8 +65,8 @@ describe("a workspace's screen", () => {
     expect(doing({ ...control, state: "acting", what: "클릭 (412, 300)" })).toBe("에이전트가 조작 중: 클릭 (412, 300)");
     expect(doing({ ...control, state: "waiting" })).toContain("기다립니다");
     expect(doing({ ...control, state: "acting", paused: true })).toContain("멈췄습니다");
-    expect(agentState(workspace, listing(1, "question"))).toBe("claude · 답을 기다림");
-    expect(agentState({ ...workspace, agent: { ...workspace.agent!, alive: false } }, null)).toBe("claude · 끝남");
+    expect(agentState(workspace, listing(1, "question"))).toBe("Claude · 답을 기다림");
+    expect(agentState({ ...workspace, agent: { ...workspace.agent!, alive: false } }, null)).toBe("Claude · 끝남");
   });
 
   it("names each open program once, and waits longer after each connection that did not hold", () => {
