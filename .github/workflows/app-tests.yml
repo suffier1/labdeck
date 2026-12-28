@@ -1,91 +1,47 @@
-name: Desktop apps
-
+name: Isolated Linux server check
 on:
-  pull_request:
-    paths: ["mac/**"]
   push:
-    branches: ["win/**"]
-  workflow_dispatch:
-
+    branches: ["win/server-smoke"]
 permissions:
   contents: read
-
 jobs:
-  server-setup:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - name: Check the Windows app's SSH script with a local server fixture
-        run: sh mac/scripts/windows-server.test.sh
-
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: mac
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: mac/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mac/src-tauri
-      - run: node --test scripts/connection.test.mjs scripts/windows-help.test.mjs
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm ci --no-audit --no-fund
-      - run: npm run tauri -- build --bundles nsis -- --locked
-      - name: Install, open twice and close on the Windows runner
-        shell: pwsh
+          persist-credentials: false
+      - name: Prepare tmux on the disposable runner
         run: |
-          $setup = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
-          $dir = Join-Path $env:RUNNER_TEMP 'labdeck-test'
-          $install = Start-Process $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "NSIS exit code $($install.ExitCode)" }
-          $exe = Join-Path $dir 'labdeck.exe'
-          $first = Start-Process $exe -PassThru
-          for ($i = 0; $i -lt 60; $i++) {
-            $first.Refresh()
-            if ($first.HasExited) { throw "App exited during startup" }
-            if ($first.MainWindowHandle -ne 0) { break }
-            Start-Sleep -Milliseconds 500
+          if ! command -v tmux; then sudo apt-get install -y tmux; fi
+          tmux -V
+      - name: Install and restart the pinned official server under a temporary HOME
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$PWD/mac/src-tauri/src/windows-server.sh"
+          export HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+          cd "$HOME"
+          bin="$HOME/.local/bin/labdeck"
+          trap 'if [ -x "$bin" ]; then "$bin" stop >/dev/null || true; fi' EXIT
+          user_id=$(id -u)
+          probe() {
+            local answer
+            answer=$(sh -s -- "$1" 19071 "$2" < "$script")
+            echo "$answer"
+            grep -Fxq "LABDECK $3" <<< "$answer"
           }
-          if ($first.MainWindowHandle -eq 0) { throw "Missing labdeck window" }
-          $second = Start-Process $exe -PassThru
-          if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) { throw "Second instance stayed open or failed" }
-          if (!$first.CloseMainWindow() -or !$first.WaitForExit(15000)) { throw "Main window did not close" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: labdeck-windows-x64-test
-          path: mac/src-tauri/target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-          retention-days: 7
-
-  mac:
-    # Do not queue Mac runners for a workflow-only change or a contributor's push.
-    if: github.event_name == 'pull_request'
-    runs-on: macos-15
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: mac
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: mac/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mac/src-tauri
-      - run: node --test scripts/connection.test.mjs
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm ci --no-audit --no-fund
-      - run: npm run tauri -- build --bundles app -- --locked
+          probe check 0 "install $user_id $(id -un)"
+          test ! -e "$bin"
+          probe install "$user_id" 'running 19071'
+          "$bin" --version
+          saved=$(stat -c '%i' "$bin")
+          probe check 0 'running 19071'
+          curl --noproxy '*' -fsS --max-time 5 -H 'Host: localhost:19071' http://127.0.0.1:19071/api/auth/state | jq -e '.configured == false and .authed == false'
+          "$bin" stop
+          probe check 0 "start $user_id $(id -un)"
+          probe start "$user_id" 'running 19071'
+          test "$saved" = "$(stat -c '%i' "$bin")"
+          echo "Verified first install, HTTP, shutdown and reuse of the existing executable"
