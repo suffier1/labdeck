@@ -605,8 +605,11 @@ async fn with_agents(bin: &Path, folder: Option<&Path>) -> (Programs, Value) {
     let fake = format!("{}:{path}", bin.display());
     std::env::set_var("PATH", &fake);
     let p = Programs::start().await;
-    p.tmux.run(&["set-environment", "-g", "PATH", &fake]);
-    p.tmux.run(&["set-option", "-g", "default-command", "exec /bin/sh -i"]);
+    // A later new-window can get PATH from its tmux client, after the process
+    // PATH below has been restored. Pin the fixture in every shell it opens.
+    let bin = labdeck::workspaces::shell::quote(bin.to_str().unwrap());
+    let shell = format!("export PATH={bin}:\"$PATH\"; exec /bin/sh -i");
+    p.tmux.run(&["set-option", "-g", "default-command", &shell]);
     let made = p.make_on().await;
     p.on(id(&made), "agent", json!({"kind": "claude", "folder": folder})).await;
     std::env::set_var("PATH", path);
@@ -709,7 +712,102 @@ exec {tmux} "$@"
     let path = format!("/workspaces/{id}/agent");
     assert_eq!(p.ask(Method::DELETE, &format!("{path}?expected={expected}"), json!({})).await.0, 409);
     let idle = ended["agent"]["version"].as_str().unwrap();
+    // A half-written command belongs to the owner, even if it looks like a
+    // prompt. Neither a new launch nor an idle close may clear or submit it.
+    let draft = r#"echo preserved > "$LABDECK_WORKSPACE/draft" # $"#;
+    p.tmux.run(&["send-keys", "-t", pane, "-l", draft]);
+    p.shows(pane, "echo preserved").await;
+    let reuse = json!({"kind": "codex", "expected": idle});
+    assert_eq!(p.refused(id, "agent", reuse.clone()).await, (409, "agent_input_pending".into()));
+    let close_idle = format!("{path}?expected={idle}");
+    assert_eq!(p.ask(Method::DELETE, &close_idle, json!({})).await.1["error"], "agent_input_pending");
+    assert!(!started.exists() && !folder.join("draft").exists());
+    assert_eq!(record(), saved);
+    p.tmux.run(&["send-keys", "-t", pane, "Enter"]);
+    wait_until("the owner could still submit their own line", || std::fs::read_to_string(folder.join("draft")).is_ok_and(|s| s == "preserved\n")).await;
+    // Even a different CLI in the reused shell must not start on a failed write.
+    std::fs::create_dir(folder.join("workspace.tmp")).unwrap();
+    assert_eq!(p.refused(id, "agent", reuse).await.0, 500);
+    std::fs::remove_dir(folder.join("workspace.tmp")).unwrap();
+    assert!(!started.exists());
+    assert_eq!(record(), saved);
+    assert_eq!(panes(), before);
     assert_eq!(p.ask(Method::DELETE, &format!("{path}?expected={idle}"), json!({})).await.0, 204);
+    p.close(id).await;
+}
+
+#[tokio::test]
+async fn losing_the_reply_after_kill_keeps_the_replacement_and_its_record() {
+    use labdeck::workspaces::{agent::Kind, shell::quote, start_agent};
+    let bin = tempfile::tempdir().unwrap();
+    for cli in ["claude", "codex"] {
+        write_exec(bin.path(), cli, "#!/bin/sh\nread -r reply\n");
+    }
+    let (p, made) = with_agents(bin.path(), None).await;
+    let id = id(&made);
+    let old = p.until(id, |w| w["agent"]["alive"] == true).await;
+    let pane = old["agent"]["pane"].as_str().unwrap();
+    let expected = old["agent"]["version"].as_str().unwrap();
+    let mut state = p.app.state.clone();
+    let workspace = state.workspaces.get(id).unwrap();
+    let tmux = quote(common::tmux_bin().to_str().unwrap());
+    let lost = bin.path().join("lost");
+    let shim = format!(r#"#!/bin/sh
+case " $* " in *" kill-pane -t {pane} "*)
+    {tmux} "$@" || exit 72
+    touch {}
+    exit 71;;
+esac
+exec {tmux} "$@"
+"#, quote(lost.to_str().unwrap()));
+    state.tmux.bin = write_exec(bin.path(), "tmux-lost-reply", &shim);
+    start_agent(&state, &workspace, Kind::Codex, None, Some(expected.into()), true).await.unwrap();
+    assert!(lost.exists(), "the shim ran the real kill first");
+    let now = &p.overview().await["workspaces"][0];
+    assert_eq!(now["terminal"], made["terminal"]);
+    assert_eq!(now["agent"]["kind"], "codex");
+    assert_eq!(now["agent"]["alive"], true);
+    let kept: Value = serde_json::from_slice(&std::fs::read(p.folder(id).join("workspace.json")).unwrap()).unwrap();
+    assert_eq!(kept["agent_pane"], now["agent"]["pane"]);
+    assert_eq!(kept["agent"], "codex");
+    assert!(!p.tmux.run(&["list-panes", "-a", "-F", "#{pane_id}"]).lines().any(|id| id == pane));
+    let end = format!("/workspaces/{id}/agent");
+    assert_eq!(p.ask(Method::DELETE, &format!("{end}?expected={expected}"), json!({})).await.0, 409);
+    // Change just the foreground job after the server checked /proc but
+    // before tmux executes its conditional kill. The shell PID is unchanged.
+    let current = now["agent"]["pane"].as_str().unwrap();
+    let gate = bin.path().join("closing");
+    let shim = format!(r#"#!/bin/sh
+case " $* " in *" kill-pane -t {current} "*)
+    touch {}
+    timeout 20 {tmux} -L {} wait-for close-now || exit 72;;
+esac
+exec {tmux} "$@"
+"#, quote(gate.to_str().unwrap()), p.tmux.socket);
+    state.tmux.bin = write_exec(bin.path(), "tmux-delay-close", &shim);
+    let close = labdeck::workspaces::end_agent(&state, &workspace, now["agent"]["version"].as_str().unwrap());
+    let command = || p.tmux.run(&["display-message", "-p", "-t", current, "#{pane_current_command}"]);
+    let (result, ()) = tokio::join!(close, async {
+        wait_until("tmux reached the conditional kill", || gate.exists()).await;
+        p.tmux.run(&["send-keys", "-t", current, "Enter"]);
+        p.until(id, |w| w["agent"]["alive"] == false).await;
+        p.tmux.run(&["send-keys", "-t", current, "sleep 60", "Enter"]);
+        wait_until("the owner's job is in front", || command() == "sleep").await;
+        p.tmux.run(&["wait-for", "-S", "close-now"]);
+    });
+    assert_eq!(result.unwrap_err().code, "agent_changed");
+    assert_eq!(command(), "sleep");
+    p.tmux.run(&["send-keys", "-t", current, "C-c"]);
+    p.until(id, |w| w["agent"]["alive"] == false).await;
+    // A hand-started command with the very same name must survive even a
+    // confirmation made after that job became visible.
+    p.tmux.run(&["send-keys", "-t", current, "codex", "Enter"]);
+    let other = p.until(id, |w| w["agent"]["alive"] == true).await;
+    let version = other["agent"]["version"].as_str().unwrap();
+    assert_ne!(version, now["agent"]["version"].as_str().unwrap());
+    assert_eq!(p.ask(Method::DELETE, &format!("{end}?expected={version}"), json!({})).await.0, 409);
+    assert_eq!(p.refused(id, "agent", json!({"kind":"claude","replace":true,"expected":version})).await.0, 409);
+    assert_eq!(p.overview().await["workspaces"][0]["agent"], other["agent"]);
     p.close(id).await;
 }
 
