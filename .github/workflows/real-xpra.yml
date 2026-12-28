@@ -1,0 +1,58 @@
+name: Real workspace checks on the fork
+on:
+  push:
+    branches: [ci/real-xpra]
+permissions:
+  contents: read
+jobs:
+  workspaces:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+      LABDECK_TEST_XPRA: /usr/bin/xpra
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Signed Xpra packages for Noble in this disposable VM
+        run: |
+          curl -fsS --retry 2 https://xpra.org/xpra.asc > "$RUNNER_TEMP/xpra.asc"
+          echo "4df3209ea4b759f0b5838b60baedb6893ec62df7abad9046462176a6e6a7ed7d  $RUNNER_TEMP/xpra.asc" | sha256sum -c -
+          sudo install -m 0644 "$RUNNER_TEMP/xpra.asc" /usr/share/keyrings/xpra.asc
+          echo 'deb [signed-by=/usr/share/keyrings/xpra.asc] https://xpra.org noble main' | sudo tee /etc/apt/sources.list.d/xpra.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xpra-server xpra-x11 xpra-html5 xpra-codecs xvfb xterm xauth xfonts-base x11-utils x11-xserver-utils xkb-data xclip dbus-x11 python3-tk python3-pil fonts-noto-cjk tmux musl-tools
+          test -x "$LABDECK_TEST_XPRA"
+          test -s /usr/share/xpra/www/index.html
+          "$LABDECK_TEST_XPRA" --version
+          /usr/bin/python3 -c "import tkinter"
+      - name: Build the embedded UI and Linux binary
+        run: |
+          cd web
+          npm ci --no-audit --no-fund
+          npm run build
+          cd ..
+          cargo build -p labdeck --locked
+      - name: X11 window lifetime, geometry, shared agent control
+        run: |
+          cargo test -p labdeck --locked --test programs -- real_programs_open an_agents_tools a_program_that_asks --test-threads=1 --nocapture
+      - name: Workspaces in headless Chromium
+        if: always() && hashFiles('target/x86_64-unknown-linux-musl/debug/labdeck') != ''
+        run: |
+          export LABDECK_E2E_BINARY="$PWD/target/x86_64-unknown-linux-musl/debug/labdeck"
+          cd web
+          npx playwright install chromium
+          npx playwright test e2e/programs.spec.ts e2e/programs-tool.spec.ts --grep 'real xpra:' --project=phone --project=tablet --workers=1 --max-failures=4
