@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -18,6 +20,44 @@ use crate::tmux::ids::PaneId;
 use crate::tmux::ops;
 
 const MAX_MESSAGE_CHARS: usize = 100_000;
+
+type Input = tokio::sync::Mutex<()>;
+
+/// A message, a key and an answer all drive the same input field. Waiting
+/// for its redraw must not delay input into an unrelated terminal.
+#[derive(Default)]
+pub struct Answering(Mutex<HashMap<u64, Weak<Input>>>);
+
+impl Answering {
+    fn for_pane(&self, pane: &PaneId) -> Arc<Input> {
+        // PaneId is '%' and at most eleven digits. %01 and %1 are one pane.
+        let id = pane.as_str()[1..].parse().expect("validated pane id");
+        let mut inputs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(input) = inputs.get(&id).and_then(Weak::upgrade) {
+            return input;
+        }
+        inputs.retain(|_, input| input.strong_count() > 0);
+        let input = Arc::new(Input::new(()));
+        inputs.insert(id, Arc::downgrade(&input));
+        input
+    }
+}
+
+#[tokio::test]
+async fn input_only_waits_for_the_same_pane_and_forgets_unused_panes() {
+    let inputs = Answering::default();
+    let lock = |id: &str| inputs.for_pane(&id.parse().unwrap());
+    let first = lock("%1").lock_owned().await;
+    let queued = lock("%01");
+    assert!(queued.try_lock().is_err());
+    let other = lock("%2").try_lock_owned().unwrap();
+    drop(first);
+    assert!(Arc::ptr_eq(&queued, &lock("%1")));
+    assert!(queued.try_lock().is_ok());
+    drop((queued, other));
+    let _next = lock("%3");
+    assert_eq!(inputs.0.lock().unwrap().len(), 1);
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -190,7 +230,7 @@ async fn message(
 
 /// One message at a time, in the order they came, so that two never share an Enter.
 async fn submit(state: &AppState, pane: &PaneId, body: &Message) -> Result<(), ApiError> {
-    let _one = state.answering.lock().await;
+    let _one = state.answering.for_pane(pane).lock_owned().await;
     // Checked again right here: what the app last saw may be seconds old, and text pasted
     // into a menu or a bare shell would be taken as an answer or a command.
     let original = typeable(state, pane, &body.target).await?;
@@ -228,7 +268,7 @@ async fn keys(
         _ => return Err(ApiError::bad_request("bad_key", "보낼 수 없는 키입니다.")),
     };
     // Escape only cancels. Shift-Tab inside a permission menu picks "allow for the session".
-    let _one = state.answering.lock().await;
+    let _one = state.answering.for_pane(&pane).lock_owned().await;
     if key == "Escape" {
         body.target.check(&agent(&state, &pane).await?)?;
     } else {
@@ -404,7 +444,7 @@ async fn answer(
 }
 
 async fn take(state: &AppState, pane: &PaneId, body: &Answer) -> Result<Json<Value>, ApiError> {
-    let _one = state.answering.lock().await;
+    let _one = state.answering.for_pane(pane).lock_owned().await;
     let info = agent(state, pane).await?;
     body.target.check(&info)?;
     let shown = screen_menu(state, pane, &info).await?.filter(|menu| menu.title == body.title && menu.context == body.context).ok_or_else(moved)?;
