@@ -17,6 +17,7 @@ jobs:
       - name: CLI and tmux, synthetic account and a loopback-only model
         run: |
           export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
+          export CI=0
           export HOME="$RUNNER_TEMP/fake" CODEX_HOME="$RUNNER_TEMP/fake/.codex"
           mkdir -p "$CODEX_HOME"
           cd "$HOME"
@@ -38,7 +39,7 @@ jobs:
           sleep 3
           tmux -L test capture-pane -p | tail -28
           tmux -L test send-keys 'synthetic local test' Enter
-          sleep 4
+          sleep 6
           tmux -L test capture-pane -p | tail -28
           tmux -L test display-message -p '#{pane_current_command} #{pane_pid} #{pane_title}'
           ps -e -o pid,ppid,pgrp,tpgid,tty,comm | grep -E 'codex|node' || true
