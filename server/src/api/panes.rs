@@ -153,6 +153,11 @@ impl Target {
         {
             return Err(ApiError::conflict("agent_gone", "대화가 바뀌었습니다. 새 대화를 확인한 뒤 다시 보내세요."));
         }
+        // An older Claude can be read via the newest transcript in its directory.
+        // That guess cannot prove a session-bound write would reach this process.
+        if self.session_id.is_some() && info.located.pid.is_none() {
+            return Err(ApiError::conflict("needs_terminal", "이 대화를 실행 중인 AI를 확인하지 못했습니다. 터미널에서 계속해 주세요."));
+        }
         Ok(())
     }
 }
@@ -369,7 +374,7 @@ async fn point(state: &AppState, pane: &PaneId, info: &Info, mut shown: Menu, to
         let key = if shown.at < to { "Down" } else { "Up" };
         ops::send_key(&state.tmux, pane, key).await.map_err(tmux_error)?;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if info.kind() == "codex" && !same_agent(info, &agent(state, pane).await?) {
+        if !same_agent(info, &agent(state, pane).await?) {
             return Err(moved());
         }
         let now = screen_menu(state, pane, info).await?.ok_or_else(moved)?;
@@ -418,6 +423,9 @@ async fn closable(state: &AppState, pane: &PaneId, info: &Info, mut shown: Menu)
         }
         ops::send_key(&state.tmux, pane, key).await.map_err(tmux_error)?;
         tokio::time::sleep(Duration::from_millis(100)).await;
+        if !same_agent(info, &agent(state, pane).await?) {
+            return Err(moved());
+        }
         shown = screen_menu(state, pane, info).await?.filter(|menu| menu.ask.is_some_and(|ask| ask.at == at)).ok_or_else(moved)?;
     }
 }
@@ -509,6 +517,9 @@ async fn take(state: &AppState, pane: &PaneId, body: &Answer) -> Result<Json<Val
             _ => return Err(ApiError::conflict("needs_terminal", "이 선택지는 터미널에서 답해 주세요.")),
         }
     };
+    if !same_agent(&info, &agent(state, pane).await?) {
+        return Err(moved());
+    }
     ops::send_key(&state.tmux, pane, &key).await.map_err(tmux_error)?;
     // Claude Code redraws a moment after the key.
     tokio::time::sleep(Duration::from_millis(300)).await;

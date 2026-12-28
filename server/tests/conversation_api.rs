@@ -128,6 +128,13 @@ async fn locate_falls_back_to_newest_transcript_in_cwd_slug() {
     fake::age(&project.join("old.jsonl"), 3600);
     append_line(&project.join("new.jsonl"), &user("u2", "지금 세션"));
     assert_eq!(w.conversation(&pane).await["items"][0]["text"], "지금 세션");
+    // A guess from the folder is enough to read, not to send to that session.
+    let response = w.client.post(w.pane_url(&pane, "message")).json(&json!({
+        "text":"bound message", "kind":"claude", "session_id":"new"
+    })).send().await.unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json::<Value>().await.unwrap()["error"], "needs_terminal");
+    assert!(!w.tmux.run(&["capture-pane", "-p", "-t", &pane]).contains("bound message"));
     // Two sessions written to in the last minute: no way to tell which one this pane is.
     append_line(&project.join("old.jsonl"), &user("u3", "다시 쓰임"));
     assert_eq!(w.conversation(&pane).await["available"], false);
