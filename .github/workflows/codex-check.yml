@@ -1,0 +1,55 @@
+name: Combined shared-code tests
+on:
+  push:
+    branches: [ci/labdeck-integration]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: sudo apt-get install -y tmux musl-tools
+      - name: Build embedded interface
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Real Codex with isolated HOME and local fixture
+        if: always()
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit @openai/codex@0.180.0
+          export LABDECK_TEST_CODEX="$RUNNER_TEMP/cli/node_modules/.bin/codex"
+          "$LABDECK_TEST_CODEX" --version
+          cargo test -p labdeck --target x86_64-unknown-linux-musl --test codex_cli -- --ignored --nocapture
+      - name: Web tests
+        if: always()
+        working-directory: web
+        run: npx vitest run
+      - name: Headless Chromium on a private Linux runner
+        if: always()
+        run: |
+          cargo build -p labdeck --target x86_64-unknown-linux-musl
+          export LABDECK_E2E_BINARY="$PWD/target/x86_64-unknown-linux-musl/debug/labdeck"
+          cd web
+          npx playwright install chromium
+          npx playwright test --project=phone --project=tablet e2e/codex.spec.ts e2e/guide.spec.ts e2e/chat.spec.ts e2e/agents.spec.ts e2e/conversation.spec.ts e2e/programs.spec.ts e2e/programs-tool.spec.ts e2e/files.spec.ts e2e/contrast.spec.ts --workers=2 --max-failures=8
+      - name: Linux musl tests
+        if: always()
+        run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl
