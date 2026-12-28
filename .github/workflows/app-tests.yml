@@ -45,3 +45,53 @@ jobs:
           probe start "$user_id" 'running 19071'
           test "$saved" = "$(stat -c '%i' "$bin")"
           echo "Verified first install, HTTP, shutdown and reuse of the existing executable"
+  connection-screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check compact and wide layouts with a local fake Tauri bridge
+        working-directory: mac/ui
+        run: |
+          set -euo pipefail
+          cat > fixture.js <<'JS'
+          const hosts = Array.from({length:18},(_,i)=>({alias:"research-"+i, user:"reader", hostname:"sample.test"}));
+          const calls = [];
+          window.__TAURI__={event:{listen:async()=>{}},core:{invoke:async(name,args)=>{
+            if(name==="list_ssh_hosts")return hosts;
+            if(name==="get_state")return {config:{remote_port:8779},tunnel:{status:"idle"}};
+            if(name!=="check_windows_server")throw Error(name);
+            calls.push(args.operation);
+            return args.operation==="check"?{state:"available",account:"reader",action:"install"}:{state:"running",port:8779};
+          }}};
+          addEventListener("load",async()=>{
+            const q=s=>document.querySelector(s);
+            const shown=s=>q(s).getBoundingClientRect().width>0;
+            const verify=(condition,name)=>{if(!condition){document.title="FAIL "+name;throw Error(name)}};
+            const tick=()=>new Promise(resolve=>setTimeout(resolve,20));
+            await tick();
+            q(".host-item").click();
+            verify(q("#host-input").value==="research-0","host");
+            verify(shown("#port-input") && !shown("#btn-setup"),"form");
+            q("#btn-check").click();
+            await tick();
+            verify(shown("#btn-setup")&&!shown("#btn-connect"),"offer");
+            verify(q("#check-result").textContent.includes("reader"),"account");
+            verify(document.documentElement.scrollWidth<=innerWidth,"width");
+            q("#btn-setup").click();
+            await tick();
+            verify(calls.join(",")==="check,install","steps");
+            verify(shown("#btn-connect")&&!shown("#btn-setup")&&!q("#btn-connect").disabled,"ready");
+            document.title="PASS "+innerWidth;
+          });
+          JS
+          sed -i 's|<script src="app.js"|<script src="fixture.js"></script><script src="app.js"|' index.html
+          sed -i 's/window.location.hostname === "tauri.localhost"/window.location.protocol === "file:"/' app.js
+          for size in 420,650 1150,820; do
+            google-chrome --headless --disable-background-networking --no-first-run --disable-gpu --user-data-dir="$(mktemp -d)" \
+              --window-size="$size" --virtual-time-budget=1200 --dump-dom "file://$PWD/index.html" > "$RUNNER_TEMP/render.html"
+            grep -o '<title>[^<]*' "$RUNNER_TEMP/render.html"
+            grep -q '<title>PASS ' "$RUNNER_TEMP/render.html"
+          done
