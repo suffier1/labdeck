@@ -47,7 +47,6 @@ jobs:
           cd web
           npx playwright install chromium
           npx playwright test --project=phone --project=tablet e2e/codex.spec.ts --workers=2
-          npx playwright test --project=phone e2e/chat.spec.ts e2e/agents.spec.ts e2e/conversation.spec.ts --workers=2
+          npx playwright test --project=phone e2e/chat.spec.ts e2e/agents.spec.ts e2e/conversation.spec.ts --workers=2 --max-failures=3
       - name: Linux musl tests
-        if: always()
         run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl

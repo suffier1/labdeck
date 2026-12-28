@@ -39,7 +39,7 @@ struct PageQuery {
 
 async fn conversation(
     State(state): State<AppState>,
-    Authed(_): Authed,
+    Authed(device): Authed,
     Path(pane): Path<PaneId>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<Value>, ApiError> {
@@ -61,6 +61,9 @@ async fn conversation(
             tracing::warn!(%error, "cannot read a transcript");
             ApiError::internal("대화 기록을 읽지 못했습니다.")
         })?;
+    if query.before.is_none() {
+        state.claude.has_read(device.id, &pane, info.located.transcript, page.end);
+    }
     Ok(Json(json!({"available": true, "state": info.state.as_str(), "items": page.items, "before": page.before})))
 }
 
@@ -120,6 +123,7 @@ async fn asks(state: &AppState, pane: &PaneId, info: &Info) -> Result<bool, ApiE
     if info.kind() == "codex" {
         return Ok(!claude::codex::composer(&screen));
     }
+    let screen = claude::menu::under_box(&screen);
     Ok(claude::status::has_menu(&screen) || claude::menu::has_dialog(&screen))
 }
 

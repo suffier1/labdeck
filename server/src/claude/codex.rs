@@ -182,6 +182,7 @@ fn session(config: &Config, pid: u32, start: &str, cwd: &str) -> Option<Located>
         cwd: cwd.to_owned(),
         name: String::new(),
         started: started(start),
+        background: 0,
         status_since: 0,
         status: None,
         waiting_for: None,

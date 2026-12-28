@@ -119,6 +119,7 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
               sessionId={ai.session_id}
               processId={ai.process_id}
               state={ai.state}
+              background={ai.background ?? 0}
               onOpenTerminal={() => setTerminalFor(instance)}
             />
           ) : (
