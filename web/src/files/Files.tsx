@@ -72,6 +72,7 @@ import "../ui/tool.css";
 import "./files.css";
 
 const t = strings.files;
+type Upload = TransferItem & { file: File };
 /** Two disks may have a trashed file of one id. */
 const trashKey = (item: TrashItem) => `${item.trash_dir}/${item.id}`;
 const DRAG_MIME = "application/x-labdeck-paths";
@@ -158,6 +159,8 @@ export default function Files() {
   const [conflictApplyAll, setConflictApplyAll] = useState(false);
   const activeHandles = useRef<Map<string, UploadHandle>>(new Map());
   const cancelledIds = useRef<Set<string>>(new Set());
+  const transferTail = useRef(Promise.resolve());
+  const transferId = useRef(0);
   const dragCounter = useRef(0);
 
   const shellRef = useRef<HTMLDivElement>(null);
@@ -233,6 +236,9 @@ export default function Files() {
   );
 
   useEffect(() => load(), [load]);
+  // A transfer may finish after navigation. Its old load() would replace the new directory.
+  const currentLoad = useRef(load);
+  currentLoad.current = load;
   useEffect(() => refreshTrashCount(), [refreshTrashCount]);
 
   // Clear selection when directory path actually changes
@@ -926,9 +932,17 @@ export default function Files() {
     return remaining.filter((rem) => knownInDir.get(folderOf(rem.destPath))?.has(baseName(rem.destPath)));
   }
 
-  async function runTransferBatch(items: TransferItem[]) {
+  // All drops and retries in this window share one queue and one conflict dialog.
+  // Keep each batch separate: "replace remaining" never applies to another drop or retry.
+  function queueTransfers(items: Upload[]) {
     if (items.length === 0) return;
     setTransfersOpen(true);
+    transferTail.current = transferTail.current.then(() => runTransferBatch(items)).finally(() => {
+      for (const item of items) cancelledIds.current.delete(item.id);
+    });
+  }
+
+  async function runTransferBatch(items: Upload[]) {
     setError("");
     let batchChoice: ConflictChoice | null = null;
     // "Apply to remaining" for Replace is strictly limited to conflicts the user saw in the prompt.
@@ -945,13 +959,18 @@ export default function Files() {
       updateTransfer(item.id, { status: "uploading", loaded: 0, speedBps: 0, error: undefined });
 
       const sendTo = async (destPath: string, overwrite: boolean) => {
-        const handle = uploadOne(destPath, item.file, { overwrite, mkdirs: item.mkdirs }, (loaded, _total, speedBps) => {
-          updateTransfer(item.id, { loaded, speedBps });
-        });
-        activeHandles.current.set(item.id, handle);
-        const res = await handle.promise;
-        activeHandles.current.delete(item.id);
-        return res;
+        try {
+          const handle = uploadOne(destPath, item.file, { overwrite, mkdirs: item.mkdirs }, (loaded, _total, speedBps) => {
+            updateTransfer(item.id, { loaded, speedBps });
+          });
+          activeHandles.current.set(item.id, handle);
+          return await handle.promise;
+        } catch {
+          // Synchronous XHR setup or send failures must not strand the rest of the queue.
+          return { status: 0, message: t.uploadFailed, aborted: false };
+        } finally {
+          activeHandles.current.delete(item.id);
+        }
       };
 
       let result = await sendTo(item.destPath, false);
@@ -971,13 +990,14 @@ export default function Files() {
         } else {
           const rest = items.slice(i + 1).filter((r) => !cancelledIds.current.has(r.id));
           const knownRestConflicts = rest.length > 0 ? await findKnownConflicts(rest) : [];
-          const alsoNames = knownRestConflicts.slice(0, 5).map((x) => x.displayName);
+          if (cancelledIds.current.has(item.id)) continue;
+          const alsoNames = knownRestConflicts.slice(0, 5).map((x) => safeDisplayName(x.displayName));
           const alsoMore = Math.max(0, knownRestConflicts.length - alsoNames.length);
 
           setConflictApplyAll(false);
           const picked = await new Promise<{ choice: ConflictChoice | "cancel"; applyAll: boolean }>((resolve) =>
             setUploadConflict({
-              name: item.displayName,
+              name: safeDisplayName(item.displayName),
               alsoNames,
               alsoMore,
               answer: (c, applyAll) => resolve({ choice: c, applyAll }),
@@ -993,8 +1013,11 @@ export default function Files() {
           }
         }
 
+        if (cancelledIds.current.has(item.id)) continue;
         if (choice === "skip" || choice === "cancel") {
-          updateTransfer(item.id, { status: "skipped", speedBps: 0 });
+          updateTransfer(item.id, choice === "cancel"
+            ? { status: "cancelled", speedBps: 0 }
+            : { status: "skipped", speedBps: 0, file: undefined });
           continue;
         }
         if (choice === "replace") {
@@ -1015,7 +1038,7 @@ export default function Files() {
         updateTransfer(item.id, { status: "cancelled", speedBps: 0 });
       } else if (result.status === 201) {
         anyDone = true;
-        updateTransfer(item.id, { status: "done", loaded: item.size, speedBps: 0 });
+        updateTransfer(item.id, { status: "done", loaded: item.size, speedBps: 0, file: undefined });
       } else {
         hadError = true;
         const msg = result.message || t.uploadFailed;
@@ -1024,15 +1047,15 @@ export default function Files() {
       }
     }
 
-    if (anyDone) load(hadError);
+    if (anyDone && currentLoad.current === load) load(hadError);
   }
 
   function startTransferBatch(destDir: string, dropped: DroppedFile[]) {
-    const batch: TransferItem[] = dropped.map((d) => {
+    const batch: Upload[] = dropped.map((d) => {
       const cleanRel = d.relPath.replace(/^\/+/, "");
       const destPath = join(destDir, cleanRel);
       return {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: String(++transferId.current),
         file: d.file,
         destPath,
         displayName: cleanRel,
@@ -1044,7 +1067,7 @@ export default function Files() {
       };
     });
     setTransfers((prev) => [...batch, ...prev]);
-    void runTransferBatch(batch);
+    queueTransfers(batch);
   }
 
   function enqueueDropped(destDir: string, dropped: DroppedFile[]) {
@@ -1087,11 +1110,11 @@ export default function Files() {
 
   function retryTransfer(id: string) {
     const found = transfers.find((x) => x.id === id);
-    if (!found) return;
-    cancelledIds.current.delete(id);
-    const reset: TransferItem = { ...found, status: "queued", loaded: 0, speedBps: 0, error: undefined };
+    if (!found?.file || (found.status !== "cancelled" && found.status !== "error")) return;
+    // Keep the old attempt cancelled even if its turn in the original batch is still ahead.
+    const reset: Upload = { ...found, id: String(++transferId.current), file: found.file, status: "queued", loaded: 0, speedBps: 0, error: undefined };
     updateTransfer(id, reset);
-    void runTransferBatch([reset]);
+    queueTransfers([reset]);
   }
 
   function isAccidentalDragSlip(e: DragEvent): boolean {
@@ -1330,7 +1353,7 @@ export default function Files() {
   );
 
   const inSearch = searchQuery.trim().length > 0 && !isTrashRoute;
-  const activeTransfers = transfers.filter((x) => x.status === "uploading" || x.status === "queued").length;
+  const activeTransfers = transfers.reduce((n, x) => n + Number(x.status === "uploading" || x.status === "queued"), 0);
 
   function isExternalFileDrag(e: DragEvent): boolean {
     return e.dataTransfer.types.includes("Files") && !e.dataTransfer.types.includes(DRAG_MIME);

@@ -1,0 +1,37 @@
+name: Shared ui regression tests
+on:
+  push:
+    branches: [ci/verify-ui]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: sudo apt-get install -y tmux musl-tools
+      - name: Web tests and build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx vitest run
+      - name: Linux musl tests
+        if: always()
+        run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl
