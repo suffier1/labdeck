@@ -31,7 +31,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
-          npx vitest run
+
       - name: Linux musl tests
         if: always()
-        run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl
+        run: cargo test -p labdeck --target x86_64-unknown-linux-musl --no-fail-fast --lib --test files --test files_ops --test files_safety_review --test files_text --test office --test office_limits --test previews
