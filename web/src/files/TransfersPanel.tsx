@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useId } from "react";
 import { strings } from "../strings";
 import { fileSize, formatSpeed } from "./format";
 import { Icon } from "./icons";
@@ -15,6 +15,7 @@ export interface TransfersPanelProps {
 }
 
 export function TransfersPanel({ items, onCancel, onRetry, onClearFinished, onClose }: TransfersPanelProps) {
+  const panelId = useId();
   const done = items.reduce((n, item) => n + Number(item.status === "done"), 0);
   const hasFinished = done > 0 || items.some((i) => i.status === "cancelled" || i.status === "skipped");
 
@@ -36,17 +37,18 @@ export function TransfersPanel({ items, onCancel, onRetry, onClearFinished, onCl
       <div className="transfers-list">
         {items.map((item) => {
           const name = safeDisplayName(item.displayName);
+          const nameId = `${panelId}-name-${item.id}`;
           return (
             <div key={item.id} className={`transfer-row status-${item.status}`}>
-              <TransferDetails item={item} name={name} />
+              <TransferDetails item={item} name={name} nameId={nameId} />
               <div className="transfer-actions">
                 {(item.status === "uploading" || item.status === "queued") && (
-                  <button type="button" className="tb-btn" aria-label={`${t.transferCancel} · ${name}`} onClick={() => onCancel(item.id)}>
+                  <button type="button" className="tb-btn" aria-describedby={nameId} onClick={() => onCancel(item.id)}>
                     {t.transferCancel}
                   </button>
                 )}
                 {(item.status === "error" || item.status === "cancelled") && (
-                  <button type="button" className="tb-btn" aria-label={`${t.transferRetry} · ${name}`} onClick={() => onRetry(item.id)}>
+                  <button type="button" className="tb-btn" aria-describedby={nameId} onClick={() => onRetry(item.id)}>
                     {t.transferRetry}
                   </button>
                 )}
@@ -60,7 +62,7 @@ export function TransfersPanel({ items, onCancel, onRetry, onClearFinished, onCl
 }
 
 /** Only one file changes on a progress event. Skip the other rows' formatting and layout. */
-const TransferDetails = memo(function TransferDetails({ item, name }: { item: TransferItem; name: string }) {
+const TransferDetails = memo(function TransferDetails({ item, name, nameId }: { item: TransferItem; name: string; nameId: string }) {
   const uploading = item.status === "uploading";
   const pct = item.size > 0 ? Math.min(100, Math.floor((item.loaded / item.size) * 100)) : 0;
   const speed = uploading ? formatSpeed(item.speedBps) : "";
@@ -74,7 +76,7 @@ const TransferDetails = memo(function TransferDetails({ item, name }: { item: Tr
   return (
     <div className="transfer-main">
       <div className="transfer-top">
-        <span className="transfer-name ellipsis" title={safeDisplayName(item.destPath)}>{name}</span>
+        <span id={nameId} className="transfer-name ellipsis" title={safeDisplayName(item.destPath)}>{name}</span>
         <span className="transfer-meta num">{badge}</span>
       </div>
       {uploading && (

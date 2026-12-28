@@ -1,4 +1,4 @@
-name: Transfer queue and UI checks
+name: Shared ui regression tests
 on:
   push:
     branches: [ci/verify-ui]
