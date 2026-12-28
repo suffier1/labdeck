@@ -566,7 +566,7 @@ pub fn display_again(state: &AppState, workspace: &Arc<Workspace>) -> Result<(),
         Some(number) if xpra::can_have(&workspace.dir, number) => number,
         Some(number) => {
             let why = format!("화면 번호 :{number}을 다른 프로그램이 쓰고 있습니다. 새 터미널을 여세요.");
-            workspace.display.failed(why.clone());
+            workspace.display.taken(why.clone());
             return Err(ApiError::conflict("display_taken", why));
         }
         None => fresh_number(state, workspace)?,
@@ -589,9 +589,10 @@ pub async fn new_terminal(state: &AppState, workspace: &Arc<Workspace>) -> Resul
     to_the_end(async move {
         let _one = workspace.take().await?;
         let had = state.workspaces.numbers().get(&workspace.id).copied();
-        let off = !matches!(workspace.display.phase(), Phase::On | Phase::Starting);
+        let phase = workspace.display.phase();
+        let off = !matches!(phase, Phase::On | Phase::Starting);
         // A number that is lost is given up here, where a new shell learns the new one.
-        let lost = off && had.is_some_and(|number| !xpra::can_have(&workspace.dir, number));
+        let lost = phase == Phase::Taken || (off && had.is_some_and(|number| !xpra::can_have(&workspace.dir, number)));
         let number = match had.filter(|_| !lost) {
             Some(number) => Some(number),
             None if availability(&state).await?.available => Some(fresh_number(&state, &workspace)?),

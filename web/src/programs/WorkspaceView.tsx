@@ -125,16 +125,22 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
   }
 
   const [problem, setProblem] = useState<{ at: "terminal" | "display"; text: string } | null>(null);
+  const [starting, setStarting] = useState(false);
   async function act(at: "terminal" | "display") {
+    if (starting) return;
+    setStarting(true);
     setProblem(null);
     try {
       await change(() => api.post<Workspace>(`${address}/${at}`));
+      if (at === "terminal") toTerminal();
     } catch (e) {
       setProblem({ at, text: reason(e) });
+    } finally {
+      setStarting(false);
     }
   }
   const newTerminal = (
-    <button className="btn primary" onClick={() => act("terminal")}>
+    <button className="btn primary" disabled={starting} onClick={() => act("terminal")}>
       {t.newTerminal}
     </button>
   );
@@ -164,6 +170,7 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
 
   const place = placeIn(snapshot, workspace.terminal);
   const { state, why } = workspace.display;
+  const needsTerminal = state === "failed" && workspace.display.needs_terminal;
   const leftPx = leftWidth(ratio, width);
 
   return (
@@ -291,12 +298,12 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
                     <p>{state === "failed" ? t.displayFailed : t.displayOff}</p>
                     {why && <p>{why}</p>}
                     {!data.xpra.available && data.xpra.install_hint && <p>{data.xpra.install_hint}</p>}
-                    {data.xpra.available && (
-                      <button className="btn primary" onClick={() => act("display")}>
+                    {data.xpra.available && (needsTerminal ? newTerminal : (
+                      <button className="btn primary" disabled={starting} onClick={() => act("display")}>
                         {t.startDisplay}
                       </button>
-                    )}
-                    {problem?.at === "display" && <Alert text={problem.text} />}
+                    ))}
+                    {problem?.at === (needsTerminal ? "terminal" : "display") && problem.text !== why && <Alert text={problem.text} />}
                   </>
                 )
               }
