@@ -225,8 +225,8 @@ pub(super) fn find(config: &Config, panes: &[PaneProcess<'_>], inside: &mut Hash
 fn numbered(line: &str) -> Option<(bool, u32, &str)> {
     let text = line.trim_start();
     let pointed = text.starts_with('›');
-    let (n, name) = text.trim_start_matches('›').trim_start().split_once(". ")?;
-    if n.len() > 2 || name.trim().is_empty() {
+    let (n, name) = text.strip_prefix('›').unwrap_or(text).trim_start().split_once(". ")?;
+    if n.len() > 2 || n.starts_with('0') || !n.bytes().all(|c| c.is_ascii_digit()) || name.trim().is_empty() {
         return None;
     }
     Some((pointed, n.parse().ok()?, name.trim()))
@@ -253,11 +253,99 @@ fn approval(line: &str) -> bool {
     line.contains("enter to confirm") && line.contains("to cancel")
 }
 
-pub fn empty_input(screen: &str, position: &str) -> bool {
-    let Some((col, row)) = position.split_once(' ') else { return false };
-    let Some(line) = row.parse::<usize>().ok().and_then(|y| screen.lines().nth(y)) else { return false };
-    let start = line.len() - line.trim_start().len();
-    line.trim_start().starts_with('›') && col.parse::<usize>().ok() == Some(start + 2) && composer(screen)
+fn cursor(position: &str) -> Option<(usize, usize)> {
+    let (x, y) = position.split_once(' ')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+// Read capture-pane -e. Only a faint placeholder is a hint. SGR 2 inside
+// an RGB or indexed colour is a colour component, not the faint attribute.
+fn input_style(screen: &str, row: usize) -> Option<(String, bool)> {
+    let mut plain = String::with_capacity(screen.len());
+    let (mut faint, mut hint) = (false, true);
+    for (y, line) in screen.lines().enumerate() {
+        for (i, part) in line.split('\x1b').enumerate() {
+            let mut text = part;
+            if i != 0 {
+                let (sgr, rest) = part.strip_prefix('[')?.split_once('m')?;
+                let mut codes = sgr.split(';');
+                while let Some(code) = codes.next() {
+                    match code {
+                        "" | "0" | "22" => faint = false,
+                        "2" => faint = true,
+                        "38" | "48" | "58" => match codes.next()? {
+                            "2" => { codes.nth(2)?; }
+                            "5" => { codes.next()?; }
+                            _ => return None,
+                        },
+                        _ => (),
+                    }
+                }
+                text = rest;
+            }
+            if y == row && !faint && text.contains(|c| c != ' ' && c != '›') {
+                hint = false;
+            }
+            plain.push_str(text);
+        }
+        plain.push('\n');
+    }
+    Some((plain, hint))
+}
+
+// A blank first line can still have a draft on the next line. Only a rule
+// or the CLI status line, separated by padding, may follow the input.
+fn ends_here(screen: &str, row: usize) -> bool {
+    let mut below = screen.lines().skip(row + 1).map(str::trim_end);
+    let Some(next) = below.next() else { return true };
+    if !next.is_empty() && !(next.starts_with("──") && next.chars().all(|c| c == '─')) {
+        return false;
+    }
+    let mut rest = below.map(str::trim_start).filter(|line| !line.is_empty());
+    let Some(status) = rest.next() else { return true };
+    rest.next().is_none() && (status.starts_with("? for shortcuts") || status.ends_with("% context left")
+        || (status.starts_with("gpt-") && status.contains(" · ")))
+}
+
+/// Home puts the cursor before a draft at exactly the same column as an empty input.
+pub fn empty_input(styled: &str, position: &str) -> bool {
+    let Some((col, row)) = cursor(position) else { return false };
+    let Some((screen, hint)) = input_style(styled, row) else { return false };
+    let Some(line) = screen.lines().nth(row) else { return false };
+    let prompt = line.trim_start_matches(' ');
+    if col != line.len() - prompt.len() + 2 || !composer(&screen) || !ends_here(&screen, row) {
+        return false;
+    }
+    match prompt.trim_end_matches(' ') {
+        "›" => true,
+        "› Ask Codex to do anything" | "› Ask a follow-up question" => hint,
+        _ => false,
+    }
+}
+
+/// Never submit an intervening edit, an unabsorbed paste or a collapsed preview.
+pub fn pasted_input(screen: &str, position: &str, text: &str) -> bool {
+    let Some((col, row)) = cursor(position) else { return false };
+    let lines: Vec<_> = screen.lines().collect();
+    let Some(visible) = lines.get(..=row) else { return false };
+    let Some(start) = visible.iter().rposition(|line| line.trim_start_matches(' ').starts_with('›')) else { return false };
+    let first = visible[start].trim_start_matches(' ');
+    let indent = visible[start].len() - first.len();
+    let Some(mut last) = first.strip_prefix("› ") else { return false };
+    let padding = " ".repeat(indent + 2);
+    let Some(mut remaining) = text.strip_prefix(last) else { return false };
+    for &line in &visible[start + 1..] {
+        // A soft wrap has no newline in the original text.
+        let rest = remaining.strip_prefix('\n').unwrap_or(remaining);
+        if line.is_empty() && rest == remaining { return false; }
+        let Some(part) = line.strip_prefix(&padding).or_else(|| line.is_empty().then_some("")) else { return false };
+        let Some(rest) = rest.strip_prefix(part) else { return false };
+        last = part;
+        remaining = rest;
+    }
+    // A terminal column is not a byte offset for non-ASCII text.
+    let at_end = if last.is_ascii() { col == padding.len() + last.len() } else { col > padding.len() };
+    at_end && remaining.is_empty() && ends_here(screen, row) && composer(screen)
 }
 
 /// Only paste into a visible composer. A permission, login, picker or unseen
@@ -285,7 +373,7 @@ pub fn menu(screen: &str) -> Option<Menu> {
         let l = line.to_ascii_lowercase();
         approval(&l) || submission(&l)
     })?;
-    if end + 1 != lines.len() || lines[end].contains("⌃") || lines[end].contains("clear notes") {
+    if end + 1 != lines.len() || lines[end].contains('⌃') || lines[end].to_ascii_lowercase().contains("clear notes") {
         return None;
     }
     let first = lines[..end].iter().rposition(|line| matches!(numbered(line), Some((_, 1, _))))?;
@@ -308,6 +396,10 @@ pub fn menu(screen: &str) -> Option<Menu> {
                 chosen: false,
             });
         } else {
+            // Do not fold a second pointer or an incomplete option into another label.
+            if line.starts_with('›') || line.trim_start_matches(|c: char| c.is_ascii_digit()) == "." {
+                return None;
+            }
             let choice = choices.last_mut()?;
             choice.label.push(' ');
             choice.label.push_str(line);
@@ -320,6 +412,12 @@ pub fn menu(screen: &str) -> Option<Menu> {
             || line.starts_with("Implement this plan")
     })?;
     let head = lines[start];
+    if choices.len() < 2
+        || lines[start + 1..first].iter().any(|line| line.starts_with('›') || numbered(line).is_some())
+        || lines[start..end].iter().any(|line| line.contains('…') || line.to_ascii_lowercase().contains("truncated"))
+    {
+        return None;
+    }
     let question = head.starts_with("Question ");
     if question != submission(&lines[end].to_ascii_lowercase()) {
         return None;
@@ -330,10 +428,8 @@ pub fn menu(screen: &str) -> Option<Menu> {
         head
     };
     let mut context = vec![head.to_string()];
-    context.extend(lines[start + 1..first].iter().filter(|line| **line != title).map(|s| s.to_string()));
-    if !question
-        && (context.iter().any(|s| s.contains("…") || s.contains("truncated")) || (head.contains("following command") && context.len() < 2))
-    {
+    context.extend(lines[start + 1 + usize::from(question)..first].iter().map(|s| s.to_string()));
+    if head.contains("following command") && !context.iter().any(|line| line.starts_with("$ ")) {
         return None;
     }
     Some(Menu {
@@ -416,9 +512,45 @@ mod tests {
         assert!(!composer("Choose a model\n› 1. test\n  2. test2"));
         assert!(!composer("$ "));
         assert!(composer("› how to cancel this?\n──\ngpt-5 · ~"));
-        assert!(empty_input("──\n› Ask Codex\n──", "2 1"));
+        assert!(empty_input("──\n› \n──", "2 1"));
         assert!(!empty_input("──\n› unanswered draft\n──", "16 1"));
         assert!(!empty_input("──\n› text\n──", "2 0"));
+    }
+
+    #[test]
+    fn home_is_not_proof_of_an_empty_composer() {
+        for hint in ["Ask Codex to do anything", "Ask a follow-up question"] {
+            let styled = format!("\x1b[1m›\x1b[0m \x1b[2;48;2;2;10;20m{hint}\x1b[0m\n\n  gpt-5 · ~");
+            assert!(empty_input(&styled, "2 0"));
+            assert!(!empty_input(&styled, "3 0"));
+            for style in ["", "\x1b[38;5;2m", "\x1b[48;2;0;2;2m", "\x1b[2;22m"] {
+                assert!(!empty_input(&format!("› {style}{hint}"), "2 0"));
+            }
+            assert!(!empty_input(&format!("› \x1b[2m{hint} now"), "2 0"));
+        }
+        for draft in [
+            "아직 작성 중", "Ask Codex", "\x1b[2mUnknown hint", "[Pasted Content 1234 chars]",
+            "\n  second line", "\n\n  more text", "\n──\n› another prompt", "\n  ──my draft", "\n\n  notes · todo",
+            "1. Yes\n  2. No\nPress enter to confirm or esc to cancel",
+        ] {
+            assert!(!empty_input(&format!("› {draft}"), "2 0"), "{draft}");
+        }
+    }
+
+    #[test]
+    fn enter_requires_the_visible_paste_without_any_other_draft() {
+        assert!(pasted_input("› Check the first sample\n\n  gpt-5 · ~", "24 0", "Check the first sample"));
+        assert!(pasted_input("› 두 번째 표본도 확인해 줘\n──", "26 0", "두 번째 표본도 확인해 줘"));
+        assert!(pasted_input("› first\n  second\n──", "8 1", "first\nsecond"));
+        assert!(pasted_input("› wrap\n  ped\n──", "5 1", "wrapped"));
+        assert!(!pasted_input("› web", "2 0", "web"));
+        assert!(!pasted_input("› web\n\n──", "2 1", "web"));
+        for changed in [
+            "› ", "› web and mine", "› my web", "› web\n  mine", "› web\n\n  another line",
+            "› [Pasted Content 1000 chars]", "› web\nPress enter to confirm or esc to cancel",
+        ] {
+            assert!(!pasted_input(changed, "5 0", "web"), "{changed}");
+        }
     }
 
     #[test]
@@ -429,6 +561,10 @@ mod tests {
         assert_eq!(m.at, At::Choice(1));
         assert!(!composer(prompt));
         assert!(menu(&prompt.replace("echo test", "echo …")).is_none());
+        assert!(menu(&prompt.replace("$ echo test", "Reason: test")).is_none());
+        assert!(menu(&prompt.replace("Yes, proceed", "Yes, always …")).is_none());
+        assert!(menu(&prompt.replace("› 1.", "1. Earlier choice\n› 1.")).is_none());
+        assert!(menu(&prompt.replace("2. No (esc)", "2.")).is_none());
         assert!(menu(&prompt.replace("2.", "3.")).is_none());
         assert!(menu(&prompt.replace("›", " ")).is_none());
         assert!(menu(&format!("{prompt}\n› Ask Codex")).is_none());

@@ -243,6 +243,103 @@ async fn state_working() {
     assert_eq!(w.conversation(&pane).await["state"], "working");
 }
 
+// Private tmux and a synthetic /proc. Redraw on input and keep the actual
+// bytes so a 409 after an unwanted paste or Enter cannot make the test pass.
+async fn codex_pane(w: &World, before: &str, after: &str) -> (String, Value, PathBuf) {
+    let dir = w.app.state_dir.path();
+    let program = dir.join("codex");
+    std::fs::copy("/usr/bin/python3", &program).unwrap();
+    let script = dir.join("screen.py");
+    std::fs::write(&script, r#"
+import os, tty
+os.chdir(os.path.dirname(__file__))
+tty.setraw(0)
+def draw(name):
+    with open(name, "rb") as f:
+        os.write(1, b"\x1b[2J\x1b[H\x1b[?2004h" + f.read().replace(b"\n", b"\r\n"))
+with open("keys", "wb", buffering=0) as log:
+    draw("before")
+    while True:
+        data = os.read(0, 65536)
+        if not data: break
+        log.write(data)
+        if b"\r" in data: os.write(1, b"\r\nsubmitted")
+        else: draw("after")
+"#).unwrap();
+    std::fs::write(dir.join("before"), before).unwrap();
+    std::fs::write(dir.join("after"), after).unwrap();
+    let (pane, pid) = w.pane("codex", &format!("exec {} -I -S {}", program.display(), script.display()));
+    let proc = w.app.proc_dir.path().join(pid.to_string());
+    std::fs::create_dir_all(proc.join("fd")).unwrap();
+    std::fs::write(proc.join("stat"), format!("{pid} (codex) S 1 {pid} {pid} 12 {pid} 0 0 0 0 0 0 0 0 0 20 0 1 0 123 0\n")).unwrap();
+    std::fs::write(proc.join("cmdline"), b"codex\0").unwrap();
+    w.tmux.wait_for(&pane, "›");
+    let agent = w.agent(&pane).await;
+    assert_eq!(agent["kind"], "codex");
+    (pane, agent["session_id"].clone(), dir.join("keys"))
+}
+
+#[tokio::test]
+async fn codex_home_before_a_draft_does_not_receive_a_paste() {
+    let w = world().await;
+    // The same words as a placeholder, typed in normal style by a human.
+    let (pane, id, keys) = codex_pane(&w, "› Ask Codex to do anything\x1b[3G", "unexpected input").await;
+    let body = json!({"kind":"codex", "session_id":id, "text":"from the web"});
+    let response = w.client.post(w.pane_url(&pane, "message")).json(&body).send().await.unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json::<Value>().await.unwrap()["error"], "needs_terminal");
+    assert!(std::fs::read(keys).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn codex_submits_only_the_unchanged_paste() {
+    for (after, status) in [("› from the web", 204), ("› from the web + my draft", 409)] {
+        let w = world().await;
+        let (pane, id, keys) = codex_pane(&w, "› \x1b[2mAsk a follow-up question\x1b[0m\x1b[3G", after).await;
+        let body = json!({"kind":"codex", "session_id":id, "text":"from the web"});
+        let response = w.client.post(w.pane_url(&pane, "message")).json(&body).send().await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == 204 { w.tmux.wait_for(&pane, "submitted"); }
+        let sent = std::fs::read_to_string(keys).unwrap();
+        assert!(sent.contains("from the web"), "{sent:?}");
+        assert_eq!(sent.contains('\r'), status == 204, "{sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn codex_requires_every_option_before_moving_and_again_before_enter() {
+    let w = world().await;
+    let before = "Would you like to run the following command?\n$ echo sample\n› 1. Yes\n  2. No\nPress enter to confirm or esc to cancel";
+    let after = before.replace("› 1. Yes\n  2.", "  1. Yes, always\n› 2.");
+    let (pane, id, keys) = codex_pane(&w, before, &after).await;
+    let url = w.pane_url(&pane, "menu");
+    let shown: Value = w.client.get(&url).send().await.unwrap().json().await.unwrap();
+    let menu = &shown["menu"];
+    let mut body = json!({"kind":"codex", "session_id":id, "title":menu["title"], "context":menu["context"],
+        "number":2, "label":"No"});
+    // Old clients have no snapshot. A changed first option must also block a tap on the unchanged second one.
+    assert_eq!(w.client.post(&url).json(&body).send().await.unwrap().status(), 409);
+    body["choices"] = menu["choices"].clone();
+    body["choices"][0]["label"] = json!("Yes, just once");
+    assert_eq!(w.client.post(&url).json(&body).send().await.unwrap().status(), 409);
+    let stale_close = json!({"kind":"codex", "session_id":id, "title":menu["title"], "context":menu["context"],
+        "choices":body["choices"], "close":true});
+    assert_eq!(w.client.post(&url).json(&stale_close).send().await.unwrap().status(), 409);
+    assert!(std::fs::read(&keys).unwrap().is_empty());
+
+    body["choices"] = menu["choices"].clone();
+    assert_eq!(w.client.post(&url).json(&body).send().await.unwrap().status(), 409);
+    assert_eq!(std::fs::read(&keys).unwrap(), b"\x1b[B", "only Down, no Enter");
+
+    // A fresh answer to the new menu still works.
+    let fresh: Value = w.client.get(&url).send().await.unwrap().json().await.unwrap();
+    assert_eq!(fresh["menu"]["choices"][0]["label"], "Yes, always");
+    body["choices"] = fresh["menu"]["choices"].clone();
+    assert_eq!(w.client.post(&url).json(&body).send().await.unwrap().status(), 200);
+    w.tmux.wait_for(&pane, "submitted");
+    assert_eq!(std::fs::read(keys).unwrap(), b"\x1b[B\r");
+}
+
 #[tokio::test]
 async fn message_is_pasted_and_submitted_when_working_or_done() {
     let w = world().await;

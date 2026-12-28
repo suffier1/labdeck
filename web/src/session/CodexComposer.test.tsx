@@ -82,7 +82,7 @@ test("the stop key, question answer and a queued message carry the original sess
   expect(screen.getByRole("group", { name: "Codex의 선택지" })).toBeTruthy();
   expect(screen.getAllByText("Allow?")).toHaveLength(1);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "No" })); });
-  expect(post).toHaveBeenCalledWith("/api/panes/%2534/menu", { ...target, number: 1, label: "No", title: "Allow?", context: menu.context });
+  expect(post).toHaveBeenCalledWith("/api/panes/%2534/menu", { ...target, number: 1, label: "No", title: "Allow?", context: menu.context, choices: menu.choices });
   await act(async () => { outbox.send(props.mailbox, "안녕", null, { pane, target }); });
   expect(post).toHaveBeenCalledWith("/api/panes/%2534/message", { ...target, text: "안녕" });
   expect(outbox.list(mailbox(pane, { ...target, kind: "claude" }))).toEqual([]);
