@@ -305,7 +305,15 @@ fn ends_here(screen: &str, row: usize) -> bool {
     let Some(status) = rest.next() else { return true };
     // After the first turn the model/title and the shortcuts can occupy separate
     // rows. Only accept the second row below a real (unindented) separator.
-    let shortcuts = |line: &str| line.starts_with("? for shortcuts") || line.starts_with("← for agents · ? for shortcuts");
+    // Typing hides the shortcuts but leaves any warning counter on its own row.
+    let shortcuts = |line: &str| {
+        if line.starts_with("? for shortcuts") || line.starts_with("← for agents · ? for shortcuts") {
+            return true;
+        }
+        let Some((count, label)) = line.strip_prefix("⚠ ").and_then(|s| s.split_once(' ')) else { return false };
+        count.parse::<u32>().is_ok_and(|n| n > 0)
+            && matches!(label, "warning · f2 to view" | "warnings · f2 to view")
+    };
     let model = status.starts_with("gpt-") && status.contains(" · ");
     match rest.next() {
         None => model || shortcuts(status) || status.ends_with("% context left"),
@@ -530,6 +538,10 @@ mod tests {
         let before = format!("› \x1b[2mAsk Codex to do anything\x1b[0m\n{footer}");
         assert!(empty_input(&before, "2 0"));
         assert!(pasted_input(&format!("› reply\n{footer}"), "7 0", "reply"));
+        let typing = footer.replace("← for agents · ? for shortcuts", "");
+        assert!(pasted_input(&format!("› 두 번째 표본도 확인해 줘\n{typing}"), "26 0", "두 번째 표본도 확인해 줘"));
+        assert!(!pasted_input(&format!("› reply\n{typing} more"), "7 0", "reply"));
+        assert!(!pasted_input(&format!("› reply\n{}", typing.replace("⚠ 2", "⚠ unknown")), "7 0", "reply"));
         assert!(!empty_input(&before.replace("───", ""), "2 0"));
         assert!(!empty_input(&before.replace("← for agents", "new draft"), "2 0"));
         assert!(!empty_input(&format!("{before}\nextra"), "2 0"));
