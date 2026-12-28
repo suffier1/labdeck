@@ -7,7 +7,9 @@
 
 ## Server installation
 
-Clone the repository on the server and run the install script:
+The [Windows app](../mac/WINDOWS.md) can install the prebuilt server for your account on x86-64 Linux.
+
+To build from source, clone the repository on the server and run the install script.
 
 ```bash
 git clone https://github.com/OR0T/labdeck.git
@@ -52,10 +54,18 @@ An installed server checks this repository's releases for updates on its own:
 1. One minute after starting, and every 6 hours after that, the supervisor checks GitHub for the latest release.
 2. When a newer release exists, it downloads the static x86-64 Linux binary, verifies its SHA-256 checksum, and checks that the binary runs on this machine.
 3. It replaces `~/.local/bin/labdeck` and restarts the server. Terminals live in tmux and keep running, and open browser pages reconnect.
+4. The new version has to answer within a minute. If it ends or stays silent, the supervisor puts the previous version back, starts it, and does not take that release again. The page says so, and the next release is tried as usual.
 
 Update activity is logged under `~/.local/state/labdeck/labdeck.log` on lines starting with `supervise:`.
 
 To disable automatic updates, set `update = false` in `~/.config/labdeck/config.toml`. A binary running from a build directory under `target/` and a server started directly with `labdeck serve` are never replaced. Installations older than 1.1.0 have no updater; pull and run `scripts/install.sh` once.
+
+### Windows app
+
+The [Windows x64 app](../mac/WINDOWS.md) checks for a newer version
+one minute after launch and every six hours. Choose **도움말 → 업데이트 확인…** to check now.
+The app downloads and verifies the update in the background. Save your work and choose
+`앱을 종료하고 labdeck <version> 설치` in the same menu when ready. The Linux server updates separately.
 
 ### Mac app
 

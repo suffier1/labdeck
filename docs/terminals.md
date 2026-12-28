@@ -8,6 +8,8 @@ The Sessions (세션, or 터미널 in a desktop window) screen opens tmux sessio
 
 Run `codex` in a Linux tmux pane, or [attach it to a program](programs.md#agents). Sign in and finish any project trust prompt in **터미널**. In **대화**, send a message or attach a file. The attachment appears as a server path. The slash button lists common Codex commands. Use the terminal for pickers, free-form prompts and choices that cannot be confirmed in chat. A recognized numbered prompt is checked again before a choice is submitted.
 
+The first message starts a conversation. You can draft the next message while you wait. If you start with a command such as `/model` or `/status`, Labdeck opens the terminal to show the result. Return to **대화** when you finish. After a reconnect or a change of conversation, **이전 Codex 초안 불러오기** lets you review a draft from the same pane and process. Check the terminal before resending anything marked **전송 미확인**.
+
 Labdeck follows the foreground CLI and its local app server through Linux `/proc`. Before the first turn, there may be no conversation file yet. Once the CLI opens a rollout under `~/.codex/sessions`, chat reads its visible messages, tool calls, patches and results. Another conversation in the same folder is never used as a fallback. If process details are inaccessible or multiple primary threads are open, use the terminal. Remote app-server sessions and custom storage paths are outside this integration.
 
 The browser saves unfinished messages on this device. Signed-in devices can see command arguments, tool outputs and patches. Keep secrets out of these. Raw model context, private reasoning and external image paths are excluded. Individual rollout records over 4 MiB are skipped. Use the CLI for items absent from the saved history.
@@ -22,9 +24,9 @@ For file attachments, `/` command suggestions, and waiting-session notices, see 
 
 ### Sending messages
 
-- A message shows at the end of the conversation as soon as you send it, with a small ring beside it until Claude Code has written it down. Three dots show while Claude works.
-- The browser keeps a sent message until then, also across a reload. If the server does not take it, it goes back into the box with the reason. After a network failure the text may be in the box and already sent, so check the conversation before sending again.
-- If a message still has not shown 30 seconds after Claude stopped working, labdeck stops waiting. Text whose sending was never confirmed goes back into the box with a note.
+- A small ring marks a message while it waits for the conversation history to catch up. If the server refuses it, the editor shows the reason and returns the text ahead of your next draft.
+- If a connection drops, check the conversation and the terminal for the original message. In an empty editor, use **전송 미확인 글 불러오기** or **이전 Codex 초안 불러오기** to recover the text. Review it before pressing Send. Reloading the page never sends a message again.
+- If the CLI is in the background, waiting for a choice, or already has a draft, switch to **터미널** to check its input. After a server upgrade, reload an old chat tab before sending.
 - A message can be up to 100,000 characters. Messages are pasted into the pane one at a time.
 
 ### Questions and permission prompts
@@ -40,6 +42,7 @@ For file attachments, `/` command suggestions, and waiting-session notices, see 
 - Rename session (세션 이름 바꾸기) in the session menu gives the tmux session another name. The programs in it keep running, and every screen that shows it follows the new name, also when the session is renamed in tmux itself.
 - With a mouse, the tab row collapses into a thin edge until the pointer touches it or the window title bar. The pin button keeps it visible; each device remembers its pin state across all terminal windows.
 - On a wide screen, typing goes directly to the terminal and the on-screen key row and input line stay hidden. Turn on Key row under the terminal (터미널 아래 키 줄) in Settings (설정) to show them.
+- A file Claude hands over is a card in the conversation, with a picture shown in it, that opens the file or downloads it. In the terminal its line (`› [image] /home/me/plot.png (1.6MB)`) is a link that opens the file.
 - Text input passes through labdeck's own text field so Hangul arrives as complete syllables.
 - A terminal keeps 2,000 lines of scrollback. Opening a pane loads up to the last 2,000 lines tmux holds.
 - The terminal draws with WebGL when the browser has a GPU for it. Without one (WebGL only in software, or a browser that does not say what draws it), or once the browser takes the GPU back, as an iPad short of memory does, it draws with the page's own elements and goes on. Drawn with WebGL, the text is not in the page, so the browser's find in page does not find it. To choose on one device, set `labdeck.terminal-renderer` in the browser's local storage to `dom` or `webgl` (`localStorage.setItem("labdeck.terminal-renderer", "dom")` in the console).

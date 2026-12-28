@@ -85,6 +85,11 @@ test("the bare address is the wallpaper alone, which Settings chooses or takes f
   const settings = win(page, "설정");
   await settings.getByRole("combobox", { name: "배경화면" }).selectOption("sea");
   await expect(space).toHaveAttribute("data-wallpaper", "sea");
+  // The photograph comes with labdeck.
+  const photo = page.waitForResponse((response) => response.url().endsWith(".webp"));
+  await settings.getByRole("combobox", { name: "배경화면" }).selectOption({ label: "산" });
+  expect([(await photo).status(), (await photo).headers()["content-type"]]).toEqual([200, "image/webp"]);
+  expect(await space.evaluate((element) => getComputedStyle(element).backgroundImage)).toContain(".webp");
   // A picture put up is the account's, and is shown at once.
   await settings.locator('input[type="file"]').setInputFiles({
     name: "beach.png",
@@ -1673,6 +1678,12 @@ test.describe("a terminal in the Mac's own look", () => {
       const term = page.locator(".win .term");
       const ground = () => term.evaluate((element) => getComputedStyle(element).backgroundColor);
       expect(await ground()).toMatch(/\/ 0\.\d+\)$/);
+      // Thin enough for the wallpaper to be seen, in a dark theme too.
+      const thickness = async () => Number(/\/ (0\.\d+)\)$/.exec(await ground())?.[1]);
+      expect(await thickness()).toBeLessThan(0.4);
+      await page.evaluate(() => (document.documentElement.dataset.theme = document.documentElement.dataset.term = "dark"));
+      expect(await thickness()).toBeLessThan(0.4);
+      await page.evaluate(() => (document.documentElement.dataset.theme = document.documentElement.dataset.term = "light"));
       /** How much of a row's first eight cells is opaque, and of the last cell of the screen. */
       const opaque = () =>
         host.evaluate((element) => {
@@ -1769,4 +1780,23 @@ test("a window that fills the screen is whole among all windows, and covers no o
   for (const one of boxes) expect(one.bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
   expect(first.right).toBeLessThanOrEqual(second.left);
   expect(first.bottom).toBeLessThanOrEqual(third.top);
+});
+
+test("what leads to another application opens beside the window it was pressed in", async ({ lab, signedIn: page }) => {
+  await desktop(lab, page, "/s/main?view=term");
+  const terminal = win(page, "main");
+  await expect(terminal.locator(".term-host[data-renderer]")).toBeVisible();
+  await terminal.locator(".term-host").evaluate((host) => ((host as HTMLElement & { kept?: boolean }).kept = true));
+  await terminal.getByRole("button", { name: "세션 메뉴" }).click();
+  await page.getByRole("button", { name: "이 pane의 폴더 열기" }).click();
+  await expect(windows(page)).toHaveCount(2);
+  await expect(win(page, /파일/)).toHaveAttribute("data-front", "true");
+  await shut(page);
+  await expect(windows(page)).toHaveCount(1);
+  // The terminal is the one it was, and its menu is closed.
+  expect(await terminal.locator(".term-host").evaluate((host) => (host as HTMLElement & { kept?: boolean }).kept)).toBe(true);
+  await expect(page.getByRole("button", { name: "이 pane의 폴더 열기" })).toHaveCount(0);
+  // Within an application a window still goes from place to place.
+  await terminal.getByRole("link", { name: "세션 목록" }).click();
+  await expect(windows(page)).toHaveCount(1);
 });

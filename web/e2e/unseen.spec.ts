@@ -238,6 +238,17 @@ test("a terminal shown again takes its size back from a device that changed it m
   await expect.poll(() => told(page)).toBe("60x15");
   await back(page);
   await expect.poll(() => size(lab)).toBe(mine);
+  await expect.poll(() => told(page)).toBe(mine);
+
+  // A different space to fit on return must still produce a new grid.
+  await minimise(page);
+  await expect(host(page)).toBeHidden();
+  const { width, height } = page.viewportSize()!;
+  await page.setViewportSize({ width: width - 160, height });
+  await back(page);
+  await expect.poll(() => parseInt(size(lab), 10)).toBeLessThan(parseInt(mine, 10));
+  expect(parseInt(size(lab), 10)).toBeGreaterThan(60);
+  await expect.poll(() => told(page)).toBe(size(lab));
 });
 
 for (const [where, leave] of [["put away", minimise], ["on another desktop", otherDesktop]] as const) {
@@ -361,7 +372,9 @@ for (const [where, leave] of [["put away", minimise], ["covered", cover]] as con
       await page.waitForTimeout(500);
       let older = 0;
       page.on("request", (request) => void (request.url().includes("conversation?before=") && older++));
-      append(transcript, ...talk(5, 40));
+      // Leave more than a page of new messages between the reader and the latest reply.
+      const gap = where === "put away" && reading === "further up";
+      append(transcript, ...talk(gap ? 30 : 5, 40));
       await page.waitForTimeout(1500);
       // Nothing older is fetched for a list nobody sees.
       expect(older).toBe(0);
@@ -371,8 +384,13 @@ for (const [where, leave] of [["put away", minimise], ["covered", cover]] as con
         await expect(page.getByText("답변 44 입니다.")).toBeInViewport();
         await expect.poll(() => fromBottom(page)).toBeLessThan(4);
       } else {
+        if (gap) await expect.poll(() => older).toBe(1);
         await page.waitForTimeout(500);
         expect(await onTop(page)).toBe(was);
+        if (gap) {
+          await page.getByRole("button", { name: "최신으로" }).click();
+          await expect(page.getByText("답변 69 입니다.")).toBeInViewport();
+        }
       }
     });
   }

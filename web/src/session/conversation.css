@@ -923,3 +923,35 @@
   color: var(--accent);
   font-weight: 600;
 }
+button.artifact-open {
+  min-height: var(--tap);
+  margin: -8px -12px -8px 0;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.artifact-name {
+  min-height: var(--tap);
+  color: inherit;
+  text-align: start;
+}
+/* Files handed over */
+.handed-caption {
+  margin: 0;
+  padding: 2px 0 6px 24px;
+}
+.handed-picture {
+  display: block;
+  max-width: 100%;
+  text-align: start;
+  padding: 2px 0 8px 24px;
+}
+.handed-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: var(--radius-control);
+}

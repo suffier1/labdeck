@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, type Agent, type Session } from "../api";
 import { useEvents } from "../events-context";
+import { Welcome } from "../guide/Welcome";
 import { WaitingDot } from "../session/Dot";
 import { isWaiting, sessionPath } from "../session/select";
 import { strings } from "../strings";
@@ -13,15 +14,18 @@ import "./screens.css";
 
 const t = strings.sessions;
 
-export function waitingAgent(session: Session) {
-  for (const window of session.windows) for (const pane of window.panes) if (isWaiting(pane.agent)) return pane.agent;
+function waitingPlace(session: Session) {
+  for (const window of session.windows) for (const pane of window.panes) if (isWaiting(pane.agent)) return { window, pane };
   return null;
 }
 
+export function waitingAgent(session: Session) {
+  return waitingPlace(session)?.pane.agent ?? null;
+}
+
 /** Which agent a session's row shows: one waiting first, else the one in the pane last looked at, else the latest. */
-export function sessionAgent(session: Session): Agent | null {
-  const waiting = waitingAgent(session);
-  if (waiting) return waiting;
+export function sessionAgent(session: Session, waiting = waitingPlace(session)): Agent | null {
+  if (waiting) return waiting.pane.agent;
   const active = session.windows.find((w) => w.active)?.panes.find((p) => p.active)?.agent;
   if (active) return active;
   let latest: Agent | null = null;
@@ -30,9 +34,11 @@ export function sessionAgent(session: Session): Agent | null {
 }
 
 export function SessionRow({ session }: { session: Session }) {
-  const agent = sessionAgent(session);
+  const waiting = waitingPlace(session);
+  const agent = sessionAgent(session, waiting);
+  const to = sessionPath(session.name, waiting?.window.id, waiting?.pane.id);
   return (
-    <Link className={agent ? "dense-row with-agent" : "dense-row"} data-testid="session-row" to={sessionPath(session.name)}>
+    <Link className={agent ? "dense-row with-agent" : "dense-row"} data-testid="session-row" to={to}>
       <span className="row-top">
         <span className="name ellipsis">{session.name}</span>
         <WaitingDot agent={agent} />
@@ -50,13 +56,15 @@ export function SessionRow({ session }: { session: Session }) {
 
 export default function Sessions() {
   const { snapshot } = useEvents();
+  const newSession = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const sessions = snapshot?.sessions ?? [];
   const needle = query.trim().toLowerCase();
   const shown = sessions.filter((s) => s.name.toLowerCase().includes(needle)).sort((a, b) => b.activity - a.activity);
-  // A new session most often belongs next to the one worked in last.
-  const lastPath = [...sessions].sort((a, b) => b.activity - a.activity)[0]?.windows.find((w) => w.active)?.panes.find((p) => p.active)?.path ?? "";
+  // Reuse the sorted rows unless a filter hid the most recent session.
+  const last = !needle ? shown[0] : sessions.reduce<Session | undefined>((a, b) => !a || b.activity > a.activity ? b : a, undefined);
+  const lastPath = last?.windows.find((w) => w.active)?.panes.find((p) => p.active)?.path ?? "";
 
   return (
     <>
@@ -65,12 +73,13 @@ export default function Sessions() {
         actions={
           <>
             <input className="tool-search" type="search" aria-label={t.search} placeholder={t.search} value={query} onChange={(e) => setQuery(e.target.value)} />
-            <button className="btn primary" onClick={() => setCreating(true)}>
+            <button className="btn primary" ref={newSession} onClick={() => setCreating(true)}>
               {t.create}
             </button>
           </>
         }
       >
+      {!needle && <Welcome after={newSession} />}
       {snapshot && shown.length === 0 ? (
         <p className="empty-note">{sessions.length === 0 ? t.none : t.noMatch}</p>
       ) : (
@@ -121,7 +130,6 @@ export function NewSession({ path: startPath, onClose }: { path: string; onClose
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            required
           />
         </label>
         {error && (

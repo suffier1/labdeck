@@ -7,7 +7,9 @@ import { api, UNAUTHORIZED } from "./api";
 import { Notices } from "./notices/Notices";
 import { EventsProvider, useEvents } from "./events-context";
 import { HeldNote } from "./HeldNote";
+import { RefusedNote } from "./RefusedNote";
 import { HostContext } from "./host";
+import { GuideProvider } from "./guide/Welcome";
 import { Login } from "./screens/Login";
 import { PhoneShell } from "./shell/PhoneShell";
 import { useViewportHeight } from "./shell/useViewportHeight";
@@ -24,6 +26,8 @@ interface AuthState {
   code?: "asked" | "unset";
   /** The port, when another program holds it on ::1. */
   ipv6_held?: number;
+  /** A release that did not come up here: the server went back to `running`. */
+  update_refused?: { version: string; running: string };
 }
 
 export function App() {
@@ -39,20 +43,37 @@ function Gate() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const check = useCallback(() => {
-    api.get<AuthState>("/api/auth/state").then(setAuth, () => setTimeout(check, 2000));
-  }, []);
-  useEffect(check, [check]);
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const check = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
+    let over = false;
+    let timer: ReturnType<typeof setTimeout>;
+    api.get<AuthState>("/api/auth/state").then(
+      (state) => {
+        if (over) return;
+        setRetrying(false);
+        setAuth(state);
+      },
+      () => {
+        if (over) return;
+        setRetrying(true);
+        timer = setTimeout(check, 2000);
+      },
+    );
+    return () => { over = true; clearTimeout(timer); };
+  }, [attempt, check]);
+  useEffect(() => {
+    if (!auth?.authed) return;
     const signedOut = () => {
       setAuth((known) => (known ? { ...known, authed: false } : known));
       check(); // learns whether the app's code is asked for, which is only told to someone signed out
     };
     window.addEventListener(UNAUTHORIZED, signedOut);
     return () => window.removeEventListener(UNAUTHORIZED, signedOut);
-  }, [check]);
+  }, [auth?.authed, check]);
 
-  if (!auth) return null;
+  if (!auth) return <div className="login" role="status">{retrying ? strings.login.retrying : strings.login.checking}</div>;
   const held = auth.ipv6_held ? <HeldNote port={auth.ipv6_held} /> : null;
   if (!auth.authed) {
     if (location.pathname !== "/login") return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
@@ -75,6 +96,7 @@ function Gate() {
   return (
     <HostContext.Provider value={auth.host ?? ""}>
       {held}
+      {auth.update_refused && <RefusedNote {...auth.update_refused} />}
       <EventsProvider>
         <Signed
           onSignedOut={() => {
@@ -92,7 +114,7 @@ function Signed({ onSignedOut }: { onSignedOut: () => void }) {
   const desktop = useDesktop();
   useViewportHeight();
   return (
-    <>
+    <GuideProvider desktop={desktop}>
       <ConnectionBanner />
       <Notices />
       {desktop ? (
@@ -102,7 +124,7 @@ function Signed({ onSignedOut }: { onSignedOut: () => void }) {
           <Route element={wide ? <WideShell /> : <PhoneShell />}>{screenRoutes(onSignedOut)}</Route>
         </Routes>
       )}
-    </>
+    </GuideProvider>
   );
 }
 
