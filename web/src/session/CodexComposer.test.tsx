@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "../api";
 import { Composer } from "./Composer";
-import { mailbox, rememberFirst } from "./destination";
+import { mailbox, rememberMailbox } from "./destination";
 import { outbox } from "./outbox";
 
 vi.mock("../shell/useWide", () => ({ useWide: () => true }));
@@ -21,14 +21,37 @@ afterEach(() => {
 test("the first Codex rollout keeps the pending draft, but a different thread or process does not", () => {
   const pending = { ...target, session_id: "pending-80" };
   const initial = mailbox(pane, pending, "80");
-  rememberFirst(pane, pending, "80");
-  expect(mailbox(pane, target, "80")).toBe(initial);
-  rememberFirst(pane, target, "80");
+  expect(mailbox(pane, { ...target, session_id: "pending-81" }, "81")).not.toBe(initial);
+  rememberMailbox(pane, pending, "80", initial);
+  expect(mailbox(pane, pending, "80")).toBe(initial);
+  expect(mailbox(pane, target, "80")).not.toBe(initial); // An unrelated mount did not witness the transition.
+  expect(mailbox(pane, target, "81", initial)).not.toBe(initial);
+  expect(mailbox(pane, target, "80", initial)).toBe(initial);
+  rememberMailbox(pane, target, "80", initial);
   expect(mailbox(pane, target, "80")).toBe(initial);
   expect(mailbox(pane, { ...target, session_id: "thread-2" }, "80")).not.toBe(initial);
   expect(mailbox(pane, pending, "80")).not.toBe(initial);
   expect(mailbox(pane, pending, "81")).not.toBe(initial);
   expect(mailbox(pane, { ...target, kind: "claude" })).not.toBe(initial);
+});
+
+test("resuming a known thread never assigns it another pending draft or reuses that box", () => {
+  const pending = { ...target, session_id: "pending-80" };
+  rememberMailbox(pane, target, "80", props.mailbox);
+  const draft = mailbox(pane, pending, "80");
+  rememberMailbox(pane, pending, "80", draft);
+  expect(mailbox(pane, target, "80", draft)).toBe(props.mailbox);
+  rememberMailbox(pane, target, "80", props.mailbox);
+  expect(mailbox(pane, pending, "80")).not.toBe(draft);
+});
+
+test("only a previously assigned first mailbox can be reopened, and existing scoped data wins", () => {
+  localStorage.setItem("labdeck.first.%34", JSON.stringify({ process: "80" }));
+  expect(mailbox(pane, target, "80")).toBe(props.mailbox);
+  localStorage.setItem("labdeck.first.%34", JSON.stringify({ process: "80", id: target.session_id }));
+  expect(mailbox(pane, target, "80")).toBe("%34.first.80");
+  localStorage.setItem(`labdeck.draft.${props.mailbox}`, JSON.stringify("existing"));
+  expect(mailbox(pane, target, "80")).toBe(props.mailbox);
 });
 
 test("Codex offers its own slash commands without polling Claude's mode or changing the draft while browsing", async () => {

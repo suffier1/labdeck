@@ -183,8 +183,21 @@ export function Composer({ pane, mailbox, target, state, onSend, onOpenTerminal 
   // Text pasted into a menu would be taken as an answer, so a waiting menu is answered by its choices.
   if (state === "question" || state === "permission") return <MenuSheet pane={pane} mailbox={mailbox} target={target} onOpenTerminal={onOpenTerminal} />;
 
+  // Older versions stored Claude drafts by pane alone. The pane may have changed hands.
+  const oldKey = `draft.${pane}`;
+  const old = target.kind === "claude" && target.session_id && seen && !text && !attaching ? readPref<unknown>(oldKey, null) : null;
+  function restore(draft: string) {
+    if (!window.confirm("다른 Claude 대화에서 작성한 글일 수 있습니다. 현재 입력창으로 옮길까요? 자동으로 전송되지 않습니다.")) return;
+    if (latest.current || readPref(key, "") || readPref(oldKey, "") !== draft) return;
+    change(draft);
+    if (readPref(key, "") === draft && readPref(oldKey, "") === draft) removePref(oldKey);
+  }
+
   return (
     <div className="composer">
+      {typeof old === "string" && old.trim() && (
+        <button type="button" className="tb-btn" onClick={() => restore(old)}>이전 Claude 초안 불러오기</button>
+      )}
       {(error || refused) && (
         <div className="notice bad" role="alert">
           {error || refused}

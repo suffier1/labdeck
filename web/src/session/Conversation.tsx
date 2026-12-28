@@ -2,10 +2,10 @@ import { useVirtualizer, measureElement } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, idPath, type AgentKind, type AgentState, type Conversation as Page, type Item, type ItemPatch } from "../api";
 import { useEvents, useEventsClient } from "../events-context";
-import { useSeen } from "../shell/seen";
+import { useVisible } from "../programs/usePrograms";
 import { strings } from "../strings";
 import { Composer } from "./Composer";
-import { mailbox, rememberFirst, type Target } from "./destination";
+import { mailbox, rememberMailbox, type Target } from "./destination";
 import { AssistantItem } from "./items/AssistantItem";
 import { FoldContext } from "./items/Fold";
 import { PaneContext, PictureItem, SessionContext } from "./items/Picture";
@@ -51,14 +51,19 @@ type Status = "loading" | "ready" | "unavailable" | "failed";
 export default function Conversation(props: Props) {
   const { pane, kind = "claude", sessionId, processId } = props;
   const target = useMemo(() => ({ kind, session_id: sessionId }), [kind, sessionId]);
-  const box = useMemo(() => mailbox(pane, target, processId), [pane, target, processId]);
-  useLayoutEffect(() => rememberFirst(pane, target, processId), [pane, target, processId]);
+  const previousPending = useRef<string>(undefined);
+  const box = useMemo(() => mailbox(pane, target, processId, previousPending.current), [pane, target, processId]);
+  useLayoutEffect(() => {
+    previousPending.current = rememberMailbox(pane, target, processId, box);
+  }, [pane, target, processId, box]);
   return <Talk key={box} {...props} box={box} target={target} />;
 }
 
 function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & { target: Target; box: string }) {
   const client = useEventsClient();
   const { connected } = useEvents();
+  const seen = useVisible();
+  const active = connected && seen;
   const [thread, setThread] = useState<Thread>(emptyThread);
   const [status, setStatus] = useState<Status>("loading");
   const [away, setAway] = useState(false);
@@ -103,12 +108,11 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
 
   // What still has not shown once the agent is idle never will: a command that writes nothing.
   useEffect(() => {
-    if (!sent.length || !connected || status === "loading" || (state !== "done" && state !== null)) return;
+    if (!sent.length || !active || status === "loading" || (state !== "done" && state !== null)) return;
     const timer = setTimeout(() => outbox.expire(box), SHOW_MS);
     return () => clearTimeout(timer);
-  }, [box, sent, connected, status, state]);
+  }, [box, sent, active, status, state]);
 
-  const seen = useSeen();
   /** Where the reader was while the list was last laid out. */
   const place = useRef(0);
   const virtualizer = useVirtualizer({
@@ -139,7 +143,7 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
 
   /** Fetches the page before what is shown. Pages can be empty (bookkeeping lines only), so it keeps going. */
   const loadOlder = useCallback(async () => {
-    if (fetching.current || before.current === null) return;
+    if (!active || status !== "ready" || fetching.current || before.current === null) return;
     fetching.current = true;
     const mine = begun.current;
     try {
@@ -159,11 +163,13 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
     } finally {
       if (mine === begun.current) fetching.current = false;
     }
-  }, [fetchPage, virtualizer]);
+  }, [active, status, fetchPage, virtualizer]);
 
   // The live items are asked for first, so nothing falls between the fetch and the subscription.
   useEffect(() => {
-    if (!connected) return;
+    // Only four panes can be watched. Refresh a hidden chat when it gets its slot back.
+    setStatus("loading");
+    if (!active) return;
     let stale = false;
     const anew = () => {
       begun.current += 1;
@@ -182,7 +188,6 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
       shown.current = null;
       anew();
     }
-    setStatus("loading");
     /** What comes before the page does: it goes behind it. */
     let early: (Item | ItemPatch)[] | null = [];
     const unlisten = client.onConversation(pane, (incoming, again, sessionId) => {
@@ -220,10 +225,13 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
     return () => {
       stale = true;
       begun.current++;
+      // An interrupted page's finally belongs to the old generation, even if renew keeps the cursor.
+      fetching.current = false;
+      anchor.current = null;
       unlisten();
       unwatch();
     };
-  }, [client, pane, connected, fetchPage, session, box, target]);
+  }, [client, pane, active, fetchPage, session, box, target]);
 
   const total = virtualizer.getTotalSize();
 
@@ -260,7 +268,7 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
   // for further back, as far as the item that was last when it was sent.
   const looked = useRef(0);
   useEffect(() => {
-    if (status !== "ready") return;
+    if (!active || status !== "ready") return;
     const lost = left.filter((entry) => !thread.items.some((item) => item.id === entry.after));
     if (!lost.length) looked.current = 0;
     else if (before.current === null || fetching.current) return;
@@ -268,7 +276,7 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
       looked.current += 1;
       void loadOlder();
     } else outbox.forget(box, lost);
-  }, [box, status, left, thread.items, loadOlder]);
+  }, [box, active, status, left, thread.items, loadOlder]);
 
   // A short conversation may not fill the screen; fetch more without waiting for a scroll.
   useEffect(() => {
@@ -292,8 +300,21 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
     };
   }, []);
 
+  // The server can check a real thread id. A pending id can be reused, so
+  // invalidate queued requests as soon as we leave this particular prompt.
+  const startingCodex = target.kind === "codex" && target.session_id?.startsWith("pending-");
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!startingCodex) return;
+    const controller = new AbortController();
+    if (!connected) controller.abort();
+    pending.current = controller;
+    return () => controller.abort();
+  }, [startingCodex, target, connected]);
+
   function send(text: string) {
-    outbox.send(box, text, thread.items.at(-1)?.id ?? null, { pane, target });
+    const signal = startingCodex ? pending.current?.signal : undefined;
+    outbox.send(box, text, thread.items.at(-1)?.id ?? null, { pane, target, signal });
     // A command may be done with no turn at all, so it gets no sign of its own.
     if (!text.startsWith("/")) setStarting((n) => n + 1);
     // Whoever sends goes to the end, wherever they were reading.
@@ -324,7 +345,6 @@ function Talk({ pane, state, background, onOpenTerminal, target, box }: Props & 
     toEnd(list.current!);
   }
 
-  const startingCodex = target.kind === "codex" && target.session_id?.startsWith("pending-");
   return (
     <div className="chat" data-testid="conversation" data-pane={pane} data-agent={target.kind}>
       <div className="chat-list" ref={list} onScroll={onScroll} data-testid="conversation-list">

@@ -103,7 +103,7 @@ function giveBack(pane: string, texts: string[]) {
   }
 }
 
-function send(pane: string, text: string, after: string | null, destination?: { pane: string; target: Target }) {
+function send(pane: string, text: string, after: string | null, destination?: { pane: string; target: Target; signal?: AbortSignal }) {
   const id = `sent:${Date.now().toString(36)}:${++count}`;
   onTheWay.add(id);
   errors.delete(pane);
@@ -111,6 +111,8 @@ function send(pane: string, text: string, after: string | null, destination?: { 
   const post = async () => {
     if (called.delete(id)) return;
     try {
+      // Once posted, only the server can say whether the request was taken.
+      if (destination?.signal?.aborted) throw new ApiError(409, "agent_gone", "현재 대화를 확인할 수 없어 대기 중인 글을 보내지 않았습니다.");
       await api.post(`/api/panes/${idPath(destination?.pane ?? pane)}/message`, { text, ...destination?.target });
       onTheWay.delete(id);
       keep(pane, list(pane).map((entry) => (entry.id === id ? { ...entry, posted: true } : entry)));
