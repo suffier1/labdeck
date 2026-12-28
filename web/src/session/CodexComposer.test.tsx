@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "../api";
 import { Composer } from "./Composer";
-import { mailbox, rememberMailbox } from "./destination";
+import { draftText, mailbox, previousDrafts, saveDraft } from "./destination";
 import { outbox } from "./outbox";
 
 vi.mock("../shell/useWide", () => ({ useWide: () => true }));
@@ -18,40 +18,89 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("the first Codex rollout keeps the pending draft, but a different thread or process does not", () => {
+test("every pending visit is distinct, including a remount with the same process id", () => {
   const pending = { ...target, session_id: "pending-80" };
-  const initial = mailbox(pane, pending, "80");
-  expect(mailbox(pane, { ...target, session_id: "pending-81" }, "81")).not.toBe(initial);
-  rememberMailbox(pane, pending, "80", initial);
-  expect(mailbox(pane, pending, "80")).toBe(initial);
-  expect(mailbox(pane, target, "80")).not.toBe(initial); // An unrelated mount did not witness the transition.
-  expect(mailbox(pane, target, "81", initial)).not.toBe(initial);
-  expect(mailbox(pane, target, "80", initial)).toBe(initial);
-  rememberMailbox(pane, target, "80", initial);
-  expect(mailbox(pane, target, "80")).toBe(initial);
-  expect(mailbox(pane, { ...target, session_id: "thread-2" }, "80")).not.toBe(initial);
-  expect(mailbox(pane, pending, "80")).not.toBe(initial);
-  expect(mailbox(pane, pending, "81")).not.toBe(initial);
-  expect(mailbox(pane, { ...target, kind: "claude" })).not.toBe(initial);
+  const initial = mailbox(pane, pending);
+  expect(mailbox(pane, pending)).not.toBe(initial);
+  expect(mailbox(pane, target)).toBe("%34.codex.thread-1");
+  expect(mailbox(pane, { ...target, kind: "claude" })).not.toBe(props.mailbox);
+  expect(localStorage.length).toBe(0);
 });
 
-test("resuming a known thread never assigns it another pending draft or reuses that box", () => {
-  const pending = { ...target, session_id: "pending-80" };
-  rememberMailbox(pane, target, "80", props.mailbox);
-  const draft = mailbox(pane, pending, "80");
-  rememberMailbox(pane, pending, "80", draft);
-  expect(mailbox(pane, target, "80", draft)).toBe(props.mailbox);
-  rememberMailbox(pane, target, "80", props.mailbox);
-  expect(mailbox(pane, pending, "80")).not.toBe(draft);
-});
-
-test("only a previously assigned first mailbox can be reopened, and existing scoped data wins", () => {
-  localStorage.setItem("labdeck.first.%34", JSON.stringify({ process: "80" }));
-  expect(mailbox(pane, target, "80")).toBe(props.mailbox);
+test("legacy assignments are not trusted and only text on this pane and process is recoverable", () => {
   localStorage.setItem("labdeck.first.%34", JSON.stringify({ process: "80", id: target.session_id }));
-  expect(mailbox(pane, target, "80")).toBe("%34.first.80");
-  localStorage.setItem(`labdeck.draft.${props.mailbox}`, JSON.stringify("existing"));
-  expect(mailbox(pane, target, "80")).toBe(props.mailbox);
+  localStorage.setItem(`labdeck.mailbox.${props.mailbox}`, JSON.stringify({ process: "80", number: 1 }));
+  for (const key of ["%34.first.80", "%34.pending.80.1", "%34.pending.81.1", "%34.pending.801.1", "%35.pending.80.1", "%34", "%34.codex.other"]) {
+    saveDraft(key, "draft");
+  }
+  localStorage.setItem("labdeck.sent.%34.pending.80.2", JSON.stringify([{ posted: false, text: "unknown" }]));
+  expect(mailbox(pane, target)).toBe(props.mailbox);
+  expect(previousDrafts(pane, "80", props.mailbox)).toEqual(["%34.pending.80.1", "%34.first.80"]);
+  expect(previousDrafts(pane, "80", "%34.pending.80.1")).toEqual(["%34.first.80"]);
+});
+
+test("choose a previous draft explicitly and recheck both drafts after confirmation", () => {
+  const first = "%34.pending.80.1";
+  const second = "%34.pending.80.2";
+  saveDraft(first, "first");
+  saveDraft(second, "second");
+  const send = vi.fn();
+  render(<Composer {...props} processId="80" state="done" onSend={send} />);
+  const recover = screen.getByRole("button", { name: "이전 Codex 초안 불러오기" });
+  const box = screen.getByRole("textbox");
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: first } });
+  const confirm = vi.spyOn(window, "confirm")
+    .mockImplementationOnce(() => saveDraft(first, "edited elsewhere"))
+    .mockImplementationOnce(() => saveDraft(props.mailbox, "already here"))
+    .mockReturnValue(true);
+  fireEvent.click(recover);
+  expect(box).toHaveValue("");
+  expect(draftText(first)).toBe("edited elsewhere");
+  fireEvent.click(recover);
+  expect(draftText(props.mailbox)).toBe("already here");
+  expect(draftText(first)).toBe("edited elsewhere");
+  saveDraft(props.mailbox, "");
+  fireEvent.click(recover);
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("edited elsewhere"));
+  expect(box).toHaveValue("edited elsewhere");
+  expect(draftText(first)).toBe("");
+  expect(draftText(second)).toBe("second");
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("an interrupted pending POST is offered as unconfirmed text only, never retried", () => {
+  const old = "%34.pending.80.9.unconfirmed";
+  saveDraft(old, "check history first");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+  const send = vi.fn();
+  render(<Composer {...props} processId="80" state="done" onSend={send} />);
+  const recover = screen.getByRole("button", { name: "이전 Codex 초안 불러오기" });
+  fireEvent.click(recover);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("이미 전송됐을 수 있습니다"));
+  expect(screen.getByRole("textbox")).toHaveValue("");
+  expect(draftText(old)).toBe("check history first");
+  fireEvent.click(recover);
+  expect(screen.getByRole("textbox")).toHaveValue("check history first");
+  expect(draftText(old)).toBe("");
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("a failed move leaves the source intact and the new thread keeps its own in-memory draft", () => {
+  const old = "%34.pending.80.3";
+  const scoped = { ...props, mailbox: "%34.codex.quota" };
+  saveDraft(old, "only copy");
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+  const view = render(<Composer {...scoped} processId="80" state="done" onSend={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "이전 Codex 초안 불러오기" }));
+  expect(screen.getByRole("textbox")).toHaveValue("only copy");
+  expect(draftText(old)).toBe("only copy");
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "edited" } });
+  view.unmount();
+  render(<Composer {...scoped} processId="80" state="done" onSend={vi.fn()} />);
+  expect(screen.getByRole("textbox")).toHaveValue("edited");
+  expect(screen.queryByText(/이전 Codex 초안/)).toBeNull();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
 });
 
 test("Codex offers its own slash commands without polling Claude's mode or changing the draft while browsing", async () => {

@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../api";
+import { draftText, mailbox } from "./destination";
 import { match, outbox, type Sent } from "./outbox";
 
 const user = (id: string, text: string): Item => ({ id, ts: null, kind: "user", text });
@@ -23,6 +24,14 @@ describe("match", () => {
     const items = [user("u1", "계속"), user("u2", "계속해")];
     expect(claims([sent("s", "계속", "u2")], items)).toEqual([]);
     expect(claims([sent("s", "계속", "u2")], [...items, user("u3", "계속")])).toEqual([["u3", "s"]]);
+  });
+
+  it("requires a confirmed POST and its transcript boundary before matching", () => {
+    const entry = sent("s", "same", "u0");
+    const items = [user("u0", "before"), user("u1", "same")];
+    expect(claims([{ ...entry, posted: false }], items)).toEqual([]);
+    expect(claims([entry], items.slice(1))).toEqual([]);
+    expect(claims([entry], items)).toEqual([["u1", "s"]]);
   });
 
   it("two equal messages are two, taken in order", () => {
@@ -62,6 +71,11 @@ describe("outbox", () => {
   const name = () => `%${pane}`;
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   it("sends one after another, in the order sent", async () => {
     outbox.send(name(), "one", null);
     outbox.send(name(), "two", null);
@@ -70,6 +84,143 @@ describe("outbox", () => {
     expect(outbox.list(name()).map((e) => e.text)).toEqual(["one", "two"]);
     posts[0].done(true);
     await vi.waitFor(() => expect(posts.map((p) => p.text)).toEqual(["one", "two"]));
+    posts[1].done(true);
+    await tick();
+  });
+
+  it("does not remove a queued message on an old echo or a command reset before a refusal", async () => {
+    outbox.send(name(), "one", null);
+    outbox.send(name(), "two", null);
+    outbox.send(name(), "/new", null);
+    await tick();
+    outbox.taken(name(), match(outbox.list(name()), [user("u1", "two")]).claimed);
+    outbox.dropCommands(name());
+    posts[0].done(false);
+    await tick();
+    expect(posts.map((p) => p.text)).toEqual(["one"]);
+    expect(draftText(name())).toBe("one\ntwo\n/new");
+    expect(outbox.list(name())).toEqual([]);
+  });
+
+  it("measures the boundary again just before dispatching a queued write", async () => {
+    const lastItem = { current: "u0" };
+    const address = { pane: name(), target: { kind: "claude" as const, session_id: "thread" }, lastItem };
+    outbox.send(name(), "first", lastItem.current, address);
+    outbox.send(name(), "same", lastItem.current, address);
+    await tick();
+    lastItem.current = "u1";
+    posts[0].done(true);
+    await tick();
+    posts[1].done(true);
+    await tick();
+    const saved = outbox.list(name());
+    expect(saved[1].after).toBe("u1");
+    const history = [user("u0", "old"), user("u1", "same")];
+    expect(claims(saved, history)).toEqual([]);
+    expect(claims(saved, [...history, user("u2", "same")])).toEqual([["u2", saved[1].id]]);
+  });
+
+  it("rejects a second pending request synchronously, including one from another view", async () => {
+    const target = { kind: "codex" as const, session_id: "pending-80" };
+    const box = mailbox(name(), target);
+    const other = mailbox(name(), target);
+    const address = { pane: name(), target };
+    const close = outbox.onBack(box, vi.fn());
+    expect(outbox.send(box, "first", null, address)).toBe(true);
+    expect(outbox.send(box, "second", null, address)).toBe(false);
+    expect(outbox.send(other, "another", null, address)).toBe(false);
+    await tick();
+    expect(draftText(`${box}.unconfirmed`)).toBe("first");
+    posts[0].done(true);
+    await tick();
+    expect(draftText(`${box}.unconfirmed`)).toBe("");
+    expect(outbox.send(box, "later", null, address)).toBe(false);
+    expect(outbox.send(other, "later in another view", null, address)).toBe(false);
+    expect(posts).toHaveLength(1);
+    close();
+    expect(outbox.list(box)).toEqual([]);
+  });
+
+  it("releases persisted entries and errors only after the last editor closes", async () => {
+    const leave = outbox.onBack(name(), vi.fn());
+    const close = outbox.onBack(name(), vi.fn());
+    outbox.send(name(), "first", null);
+    await tick();
+    posts[0].done(true);
+    await tick();
+    outbox.send(name(), "refused", null);
+    await tick();
+    posts[1].done(false);
+    await tick();
+    const kept = outbox.list(name());
+    leave();
+    expect(outbox.list(name())).toBe(kept);
+    expect(outbox.error(name())).toBeTruthy();
+    close();
+    expect(outbox.error(name())).toBe("");
+    expect(outbox.list(name())).not.toBe(kept);
+    expect(outbox.list(name())).toEqual(kept);
+  });
+
+  it("returns a cancelled queue before the first response and prepends a late refusal once", async () => {
+    const owner = new AbortController();
+    const target = { kind: "claude" as const, session_id: "old" };
+    const address = { pane: name(), target, signal: owner.signal };
+    outbox.send(name(), "first", null, address);
+    outbox.send(name(), "second", null, address);
+    outbox.send(name(), "third", null, address);
+    await tick();
+    owner.abort();
+    expect(draftText(name())).toBe("second\nthird");
+    expect(outbox.list(name()).map((entry) => entry.text)).toEqual(["first"]);
+    posts[0].done(false);
+    await tick();
+    expect(posts).toHaveLength(1);
+    expect(outbox.list(name())).toEqual([]);
+    expect(draftText(name())).toBe("first\nsecond\nthird");
+  });
+
+  it("cancels even the head before dispatch if the view is already gone", async () => {
+    const owner = new AbortController();
+    const target = { kind: "codex" as const, session_id: "pending-80" };
+    const box = mailbox(name(), target);
+    const address = { pane: name(), target, signal: owner.signal };
+    outbox.send(box, "cancelled", null, address);
+    owner.abort();
+    await tick();
+    expect(draftText(box)).toBe("cancelled");
+    expect(draftText(`${box}.unconfirmed`)).toBe("");
+    expect(posts).toHaveLength(0);
+    expect(outbox.send(box, "again", null, address)).toBe(false);
+  });
+
+  it("does not retain posted session commands after closing before their replies", async () => {
+    const addresses = Array.from({ length: 20 }, (_, i) => `${name()}.codex.${i}`);
+    for (const address of addresses) {
+      const close = outbox.onBack(address, vi.fn());
+      outbox.send(address, "/new", null);
+      close();
+    }
+    await tick();
+    expect(posts).toHaveLength(addresses.length);
+    for (const post of posts) post.done(true);
+    await tick();
+    for (const address of addresses) {
+      expect(outbox.list(address)).toEqual([]);
+      expect(localStorage.getItem(`labdeck.sent.${address}`)).toBeNull();
+    }
+  });
+
+  it("does not evict the only copy of a message after a failed storage write", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    const close = outbox.onBack(name(), vi.fn());
+    outbox.send(name(), "not persisted", null);
+    await tick();
+    posts[0].done(true);
+    await tick();
+    close();
+    expect(outbox.list(name())).toMatchObject([{ text: "not persisted", posted: true }]);
+    outbox.expire(name());
   });
 
   it("a refused message and those waiting behind it go back, in order, and are not sent", async () => {
@@ -88,6 +239,21 @@ describe("outbox", () => {
     outbox.send(name(), "three", null);
     await vi.waitFor(() => expect(posts).toHaveLength(2));
     expect(outbox.error(name())).toBe("");
+    posts[1].done(true);
+    await tick();
+  });
+
+  it("a round trip through the page cache cannot revive waiting sends", async () => {
+    outbox.send(name(), "first", null);
+    outbox.send(name(), "second", null);
+    await tick();
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new Event("pageshow"));
+    expect(draftText(name())).toBe("second");
+    posts[0].done(true);
+    await tick();
+    expect(posts).toHaveLength(1);
+    expect(outbox.list(name())).toMatchObject([{ text: "first", posted: true }]);
   });
 
   it("a page going away does not take its broken request for a refusal", async () => {
@@ -117,7 +283,7 @@ describe("outbox", () => {
     posts[0].done(true);
     await vi.waitFor(() => expect(outbox.list(name())[0].posted).toBe(true));
     const [entry] = outbox.list(name());
-    outbox.taken(name(), match(outbox.list(name()), [user("u1", "one")]).claimed);
+    outbox.taken(name(), match(outbox.list(name()), [user("u0", "before"), user("u1", "one")]).claimed);
     expect(entry.text).toBe("one");
     expect(outbox.list(name())).toEqual([]);
     expect(localStorage.getItem(`labdeck.sent.${name()}`)).toBeNull();
@@ -131,6 +297,9 @@ describe("outbox", () => {
     expect(outbox.list(name()).map((e) => e.text)).toEqual(["on its way"]);
     expect(JSON.parse(localStorage.getItem(`labdeck.draft.${name()}`)!)).toBe("half sent");
     expect(outbox.error(name())).not.toBe("");
+    await tick();
+    posts[0].done(true);
+    await tick();
   });
 
   it("too far back to be found, what the server took is let go and the rest is kept", () => {
@@ -140,8 +309,8 @@ describe("outbox", () => {
   });
 
   it("another session drops the slash commands sent before it", () => {
-    localStorage.setItem(`labdeck.sent.${name()}`, JSON.stringify([sent("c", "/clear"), sent("m", "hello")]));
+    localStorage.setItem(`labdeck.sent.${name()}`, JSON.stringify([sent("c", "/clear"), sent("m", "hello"), sent("p", "/uploads/file.png")]));
     outbox.dropCommands(name());
-    expect(outbox.list(name()).map((e) => e.text)).toEqual(["hello"]);
+    expect(outbox.list(name()).map((e) => e.text)).toEqual(["hello", "/uploads/file.png"]);
   });
 });
