@@ -251,10 +251,12 @@ async fn codex_pane(w: &World, before: &str, after: &str) -> (String, Value, Pat
     std::fs::copy("/usr/bin/python3", &program).unwrap();
     let script = dir.join("screen.py");
     std::fs::write(&script, r#"
-import os, tty
+import os, time, tty
 os.chdir(os.path.dirname(__file__))
 tty.setraw(0)
 def draw(name):
+    if name == "after" and os.path.exists("delay"):
+        time.sleep(0.4)
     with open(name, "rb") as f:
         os.write(1, b"\x1b[2J\x1b[H\x1b[?2004h" + f.read().replace(b"\n", b"\r\n"))
 with open("keys", "wb", buffering=0) as log:
@@ -303,6 +305,22 @@ async fn codex_submits_only_the_unchanged_paste() {
         let sent = std::fs::read_to_string(keys).unwrap();
         assert!(sent.contains("from the web"), "{sent:?}");
         assert_eq!(sent.contains('\r'), status == 204, "{sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_delayed_codex_redraw_does_not_repeat_or_blindly_submit_the_paste() {
+    for (after, status) in [("› from the web", 204), ("› from the web and another draft", 409)] {
+        let w = world().await;
+        std::fs::write(w.app.state_dir.path().join("delay"), "").unwrap();
+        let (pane, id, keys) = codex_pane(&w, "› \x1b[2mAsk Codex to do anything\x1b[0m\x1b[3G", after).await;
+        let body = json!({"kind":"codex", "session_id":id, "text":"from the web"});
+        let response = w.client.post(w.pane_url(&pane, "message")).json(&body).send().await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == 204 { w.tmux.wait_for(&pane, "submitted"); }
+        let sent = std::fs::read_to_string(keys).unwrap();
+        assert_eq!(sent.matches("from the web").count(), 1, "{sent:?}");
+        assert_eq!(sent.matches('\r').count(), usize::from(status == 204), "{sent:?}");
     }
 }
 
