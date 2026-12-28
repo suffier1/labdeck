@@ -8,6 +8,14 @@ jobs:
   workspaces:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - xpra: 7.0-r0-1
+            html: 22-r0-1
+          - xpra: 6.5.6-r0-1
+            html: 21-r1-1
     env:
       LABDECK_TMUX: /usr/bin/tmux
       LABDECK_TEST_XPRA: /usr/bin/xpra
@@ -31,6 +39,9 @@ jobs:
         with:
           cache-on-failure: true
       - name: Signed Xpra packages for Noble in this disposable VM
+        env:
+          XPRA_VERSION: ${{ matrix.xpra }}
+          HTML_VERSION: ${{ matrix.html }}
         run: |
           curl -fsS --retry 2 https://xpra.org/xpra.asc > "$RUNNER_TEMP/xpra.asc"
           echo "4df3209ea4b759f0b5838b60baedb6893ec62df7abad9046462176a6e6a7ed7d  $RUNNER_TEMP/xpra.asc" | sha256sum -c -
@@ -39,7 +50,8 @@ jobs:
           sudo apt-get update
           # The server alone cannot map windows before the browser connects.
           sudo apt-get install -y --no-install-recommends \
-            xpra-server=7.0-r0-1 xpra-client=7.0-r0-1 xpra-x11=7.0-r0-1 xpra-codecs=7.0-r0-1 xpra-html5=22-r0-1 \
+            xpra-server="$XPRA_VERSION" xpra-client="$XPRA_VERSION" xpra-x11="$XPRA_VERSION" \
+            xpra-common="$XPRA_VERSION" xpra-codecs="$XPRA_VERSION" xpra-html5="$HTML_VERSION" \
             xvfb xterm xauth xfonts-base x11-utils x11-xserver-utils xkb-data xclip dbus-x11 python3-tk python3-pil fonts-noto-cjk tmux musl-tools
           # The second device logs in through Node, which does not implement Chromium's .localhost rule.
           echo '127.0.0.1 labdeck.localhost' | sudo tee -a /etc/hosts
@@ -66,3 +78,9 @@ jobs:
           cd web
           npx playwright install chromium
           npx playwright test e2e/programs.spec.ts e2e/programs-tool.spec.ts e2e/xpra-bridge.spec.ts --grep 'real xpra:|clipboard packets' --project=phone --project=tablet --workers=1 --max-failures=4
+      - name: Repeat mixed keyboard input in a fresh Xterm each time
+        run: |
+          export LABDECK_E2E_BINARY="$PWD/target/x86_64-unknown-linux-musl/debug/labdeck"
+          cd web
+          npx playwright test e2e/programs.spec.ts --grep 'real xpra: Hangul typed' \
+            --project=tablet --workers=1 --retries=0 --repeat-each=10 --max-failures=2
