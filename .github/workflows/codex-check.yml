@@ -34,7 +34,22 @@ jobs:
           base_url = "http://127.0.0.1:8765"
           wire_api = "responses"
           EOF
-          tmux -L test -f /dev/null new-session -d -x 108 -y 28 'exec codex'
+          python3 -u - <<'MODEL' &
+          from http.server import BaseHTTPRequestHandler,HTTPServer
+          import json
+          class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+              self.rfile.read(int(self.headers.get('Content-Length',0)))
+              self.send_response(200)
+              self.send_header('Content-Type','text/event-stream')
+              self.end_headers()
+              msg=dict(id="msg_test", type="message", role="assistant", content=[dict(type="output_text",text="Mocked answer")])
+              events=[dict(type="response.created",response=dict(id="resp_local")),dict(type="response.output_item.done",output_index=0,item=msg),dict(type="response.completed",response=dict(id="resp_local",output=[msg]))]
+              for d in events:
+                self.wfile.write(('event: '+d['type']+'\ndata: '+json.dumps(d)+'\n\n').encode())
+          HTTPServer(('127.0.0.1',8765),Model).serve_forever()
+          MODEL
+          tmux -L test -f /dev/null new-session -d -x 108 -y 28 "exec codex -c 'tui.terminal_title=[\"activity\",\"session-id\"]'"
           trap 'tmux -L test kill-server || true' EXIT
           sleep 3
           tmux -L test capture-pane -p | tail -28
@@ -49,7 +64,9 @@ jobs:
           import pathlib, os, json
           for f in pathlib.Path('/proc').glob('[0-9]*/comm'):
             if f.read_text().strip().startswith('codex'):
-              print(f, f.read_text())
+              print(f, f.read_text(), (f.parent/'cmdline').read_bytes()[:130])
+              for task in (f.parent/'task').glob('*/children'):
+                if task.read_text().strip(): print(task,task.read_text())
               try:
                 for a in (f.parent/'fd').iterdir():
                   target=os.readlink(a)
@@ -59,5 +76,5 @@ jobs:
             print(p)
             for x in p.read_text().splitlines()[:16]:
               d=json.loads(x)
-              print(d['type'], d['payload'].get('type'), d['payload'].get('role'), str(d['payload'].get('source'))[:60])
+              print(d['type'], str(d['payload'])[:240])
           PY
