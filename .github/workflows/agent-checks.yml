@@ -1,0 +1,35 @@
+name: Codex and workspace regressions
+on:
+  push:
+    branches: [ci/agent-checks]
+permissions:
+  contents: read
+jobs:
+  agents:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: |
+          sudo apt-get install -y tmux musl-tools
+          apt-cache policy xpra xpra-html5
+          npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit @openai/codex@0.180.0
+      - name: Real two-turn CLI with local provider
+        run: |
+          export LABDECK_TEST_CODEX="$RUNNER_TEMP/cli/node_modules/.bin/codex"
+          "$LABDECK_TEST_CODEX" --version
+          cargo test -p labdeck --locked --test codex_cli -- --ignored --nocapture
+      - name: Chat and workspace changes
+        if: always()
+        run: cargo test -p labdeck --locked --test conversation_api --test programs --no-fail-fast
