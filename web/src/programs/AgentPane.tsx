@@ -5,7 +5,7 @@ import { useSeen } from "../shell/seen";
 import { strings } from "../strings";
 import { Dialog } from "../ui/Dialog";
 import { Alert } from "./parts";
-import { openTitles, placeIn } from "./state";
+import { agentName as label, openTitles, placeIn } from "./state";
 import type { ProgramsOverview, Workspace } from "./types";
 import { reason, type Change } from "./usePrograms";
 import { later } from "../later";
@@ -14,8 +14,6 @@ const Terminal = later(() => import("../session/Terminal"));
 const Conversation = later(() => import("../session/Conversation"));
 
 const t = strings.programs;
-const names: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
-const label = (kind: string) => names[kind] ?? kind;
 const refresh = "연결된 AI를 확인할 수 없습니다. 페이지를 새로고침해 주세요. 계속되면 서버 업데이트가 필요합니다.";
 const needTerminal = "AI를 연결하거나 변경하려면 터미널 탭에서 ‘새 터미널’을 여세요.";
 
@@ -130,7 +128,7 @@ export function AgentPane({ workspace, agents, change, onAsk, onShow }: PaneProp
       </div>
       {(!agent.alive || help) && (
         <div className="ws-ended">
-          {!agent.alive && <span role="status">{t.agentEnded(agent.kind)}</span>}
+          {!agent.alive && <span role="status">{t.agentEnded(label(agent.kind))}</span>}
           {help}
           {!agent.alive && (installed.length ? starters : <p>{t.agentNone}</p>)}
         </div>

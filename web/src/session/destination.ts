@@ -1,62 +1,54 @@
 import type { Agent } from "../api";
-import { readPref, writePref } from "../prefs";
+import { readPref, removePref, writePref } from "../prefs";
 
 /** A queued request always keeps the agent it was addressed to, even if tmux reuses the pane. */
 export type Target = Pick<Agent, "kind" | "session_id">;
 
-// The CLI reuses pending-<process> after every /new. Each visit needs its own
-// local mailbox, including while a send or an attachment is still in flight.
-interface Slot {
-  number: number;
-  process?: string;
+export const pendingCodex = (target: Target): target is Target & { kind: "codex"; session_id: string } =>
+  target.kind === "codex" && !!target.session_id?.startsWith("pending-");
+
+/** A pending id identifies a process, never a thread. Even an observed transition could be /resume.
+ * Use a fresh local address on every visit, including after a gap in visibility or connection. */
+export function mailbox(pane: string, target: Target): string {
+  if (!pendingCodex(target)) return `${pane}.${target.kind}.${target.session_id ?? ""}`;
+  const process = target.session_id.slice("pending-".length);
+  const nonce = crypto.getRandomValues(new Uint32Array(2)).join("-");
+  return `${pane}.pending.${process}.${Date.now()}-${nonce}`;
 }
 
-const unsaved = new Map<string, Slot>();
-const slot = (pane: string) => unsaved.get(pane) ?? readPref<Slot | null>(`pending.${pane}`, null) ?? { number: 0 };
-const pendingBox = (pane: string, slot: Slot) => `${pane}.pending.${slot.process}.${slot.number}`;
-const start = (slot: Slot, process: string) => slot.process === process ? slot : { process, number: slot.number + 1 };
+// Keep only writes that storage could not accept. In particular, a reply to a request
+// that outlives its composer must still have somewhere to return the text.
+const unsaved = new Map<string, string>();
 
-function saveSlot(pane: string, next: Slot) {
-  const key = `pending.${pane}`;
-  writePref(key, next);
-  const saved = readPref<Slot | null>(key, null);
-  if (saved?.number === next.number && saved.process === next.process) unsaved.delete(pane);
-  else unsaved.set(pane, next);
+export function draftText(box: string): string {
+  const text = unsaved.get(box) ?? readPref<unknown>(`draft.${box}`, "");
+  return typeof text === "string" ? text : "";
 }
 
-export function mailbox(pane: string, target: Target, processId?: string, previous?: string): string {
-  const { kind, session_id: id } = target;
-  const direct = `${pane}.${kind}.${id ?? ""}`;
-  if (kind !== "codex" || !processId || !id) return direct;
-  const current = slot(pane);
-  if (id === `pending-${processId}`) return pendingBox(pane, start(current, processId));
-  if (id.startsWith("pending-")) return direct;
-
-  // Even if empty, a resumed thread keeps its own mailbox. Never import an
-  // unassigned legacy box or a pane-only draft.
-  const saved = readPref<Slot | "direct" | null>(`mailbox.${direct}`, null);
-  if (saved) return saved === "direct" ? direct : pendingBox(pane, saved);
-  if (["draft", "sent", "answer"].some((key) => readPref(`${key}.${direct}`, null) !== null)) return direct;
-  const first = readPref<{ process: string; id?: string } | null>(`first.${pane}`, null);
-  if (first?.process === processId && first.id === id) return `${pane}.first.${processId}`;
-
-  // Only a transition observed in this view can assign a pending box. A saved
-  // process id alone cannot tell which thread was opened while we were away.
-  return current.process === processId && previous === pendingBox(pane, current) ? previous : direct;
+export function saveDraft(box: string, text: string): boolean {
+  const key = `draft.${box}`;
+  if (text) writePref(key, text);
+  else removePref(key);
+  const saved = readPref(key, "") === text;
+  if (saved) unsaved.delete(box);
+  else unsaved.set(box, text);
+  return saved;
 }
 
-/** Commit after render. Only a still-pending box may be assigned on the next transition. */
-export function rememberMailbox(pane: string, target: Target, processId: string | undefined, box: string) {
-  const current = slot(pane);
-  const { kind, session_id: id } = target;
-  if (kind === "codex" && processId && id === `pending-${processId}`) {
-    if (current.process !== processId) saveSlot(pane, start(current, processId));
-    return box;
+/** Only offer text for explicit recovery on the same pane and process. Older pending
+ * addresses are candidates too. A saved mailbox mapping cannot prove their ownership. */
+export function previousDrafts(pane: string, process: string, current: string): string[] {
+  const prefix = `${pane}.pending.${process}.`;
+  const candidates = new Set([`${pane}.first.${process}`, `${pane}.codex.pending-${process}`]);
+  for (const box of unsaved.keys()) if (box.startsWith(prefix)) candidates.add(box);
+  try {
+    const key = "labdeck.draft.";
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (name?.startsWith(key + prefix)) candidates.add(name.slice(key.length));
+    }
+  } catch {
+    // Storage may be unavailable in a private window.
   }
-  if (current.process) saveSlot(pane, { number: current.number });
-  if (kind !== "codex" || !processId || !id || id.startsWith("pending-") || box === `${pane}.first.${processId}`) return;
-  const address = `mailbox.${pane}.codex.${id}`;
-  if (readPref(address, null) !== null) return;
-  const assigned = current.process === processId && box === pendingBox(pane, current);
-  writePref(address, assigned ? current : "direct");
+  return [...candidates].filter((box) => box !== current && draftText(box).trim()).sort().reverse();
 }

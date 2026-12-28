@@ -4,6 +4,9 @@ import type { Workspace } from "./types";
 
 const t = strings.programs;
 
+const agentNames: Record<string, string> = { ...strings.agentName, agy: "Antigravity" };
+export const agentName = (kind: string) => agentNames[kind] ?? kind;
+
 export type Tab = "terminal" | "tool" | "agent";
 
 /** The terminal and the programs stand beside each other from this width of the screen's own frame. */
@@ -67,7 +70,7 @@ export function agentState(workspace: Workspace, snapshot: Snapshot | null): str
   if (!agent) return "";
   const state = placeIn(snapshot, agent)?.pane.agent?.state;
   const how = !agent.alive ? t.agentOver : control.paused ? t.agentPaused : state ? strings.state[state] : t.agentRunning;
-  return `${agent.kind} · ${how}`;
+  return `${agentName(agent.kind)} · ${how}`;
 }
 
 /** The names of the programs that have windows open, each once. */
