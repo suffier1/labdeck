@@ -909,27 +909,32 @@ export default function Files() {
     setTransfers((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   }
 
-  async function findKnownConflicts(remaining: TransferItem[]): Promise<TransferItem[]> {
-    const knownInDir = new Map<string, Set<string>>();
-    if (listing) {
-      knownInDir.set(listing.path, new Set(listing.entries.map((e) => e.name)));
-    }
-    const dirsToCheck = new Set<string>();
+  async function findKnownConflicts(id: string, remaining: TransferItem[]): Promise<TransferItem[]> {
+    const candidates = new Map<string, Set<string>>();
     for (const rem of remaining) {
       const dir = folderOf(rem.destPath);
-      if (!knownInDir.has(dir)) dirsToCheck.add(dir);
+      if (!candidates.has(dir)) candidates.set(dir, new Set());
+      candidates.get(dir)!.add(baseName(rem.destPath));
     }
-    await Promise.all(
-      [...dirsToCheck].map(async (dir) => {
+    // Folder drops can cover thousands of directories. Share the iterator across four
+    // workers, retaining only matching names and preserving upload order in the dialog.
+    const dirs = candidates.entries();
+    const known = new Set<string>();
+    async function checkDirs() {
+      for (const [dir, names] of dirs) {
+        if (cancelledIds.current.has(id)) return;
         try {
-          const res = await listFolder(dir);
-          knownInDir.set(dir, new Set(res.entries.map((e) => e.name)));
+          const folder = listing?.path === dir ? listing : await listFolder(dir);
+          for (const entry of folder.entries) {
+            if (names.has(entry.name)) known.add(join(dir, entry.name));
+          }
         } catch {
-          knownInDir.set(dir, new Set());
+          // An unknown path still gets its own prompt on a later 409.
         }
-      }),
-    );
-    return remaining.filter((rem) => knownInDir.get(folderOf(rem.destPath))?.has(baseName(rem.destPath)));
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, candidates.size) }, checkDirs));
+    return remaining.filter((rem) => !cancelledIds.current.has(rem.id) && known.has(rem.destPath));
   }
 
   // All drops and retries in this window share one queue and one conflict dialog.
@@ -989,7 +994,7 @@ export default function Files() {
           choice = batchChoice!;
         } else {
           const rest = items.slice(i + 1).filter((r) => !cancelledIds.current.has(r.id));
-          const knownRestConflicts = rest.length > 0 ? await findKnownConflicts(rest) : [];
+          const knownRestConflicts = rest.length > 0 ? await findKnownConflicts(item.id, rest) : [];
           if (cancelledIds.current.has(item.id)) continue;
           const alsoNames = knownRestConflicts.slice(0, 5).map((x) => safeDisplayName(x.displayName));
           const alsoMore = Math.max(0, knownRestConflicts.length - alsoNames.length);

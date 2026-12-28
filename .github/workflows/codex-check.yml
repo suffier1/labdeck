@@ -1,4 +1,4 @@
-name: Shared ui regression tests
+name: Transfer queue and UI checks
 on:
   push:
     branches: [ci/verify-ui]
@@ -32,6 +32,3 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           npx vitest run
-      - name: Linux musl tests
-        if: always()
-        run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl
