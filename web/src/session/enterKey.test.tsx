@@ -19,16 +19,17 @@ const menu: Menu = { title: "어느 쪽?", context: ["Ask · 방향"], choices: 
 const safari = { key: "Enter", keyCode: 229, isComposing: false };
 const composing = { key: "Enter", keyCode: 229, isComposing: true };
 
-test("Enter right after a Hangul syllable sends the message in Safari", async () => {
+test.each(["claude", "codex"] as const)("Enter right after a Hangul syllable sends the %s message in Safari", async (kind) => {
   vi.spyOn(api, "get").mockResolvedValue({ mode: null });
   const onSend = vi.fn();
-  render(<Composer pane="%1" state="done" onSend={onSend} onOpenTerminal={() => {}} />);
+  render(<Composer pane="%1" mailbox={`%1.${kind}.first`} target={{ kind, session_id: "first" }} state="done" onSend={onSend} onOpenTerminal={() => {}} />);
   const box = screen.getByLabelText("메시지");
   await act(async () => void fireEvent.change(box, { target: { value: "안녕" } }));
   await act(async () => void fireEvent.keyDown(box, composing));
   expect(onSend).not.toHaveBeenCalled();
   await act(async () => void fireEvent.keyDown(box, safari));
   expect(onSend).toHaveBeenCalledTimes(1);
+  expect(onSend).toHaveBeenCalledWith("안녕");
 });
 
 test("Enter right after a Hangul syllable gives the written answer in Safari", async () => {
