@@ -85,6 +85,11 @@ test("the bare address is the wallpaper alone, which Settings chooses or takes f
   const settings = win(page, "설정");
   await settings.getByRole("combobox", { name: "배경화면" }).selectOption("sea");
   await expect(space).toHaveAttribute("data-wallpaper", "sea");
+  // The photograph comes with labdeck.
+  const photo = page.waitForResponse((response) => response.url().endsWith(".webp"));
+  await settings.getByRole("combobox", { name: "배경화면" }).selectOption({ label: "산" });
+  expect([(await photo).status(), (await photo).headers()["content-type"]]).toEqual([200, "image/webp"]);
+  expect(await space.evaluate((element) => getComputedStyle(element).backgroundImage)).toContain(".webp");
   // A picture put up is the account's, and is shown at once.
   await settings.locator('input[type="file"]').setInputFiles({
     name: "beach.png",
@@ -1673,6 +1678,12 @@ test.describe("a terminal in the Mac's own look", () => {
       const term = page.locator(".win .term");
       const ground = () => term.evaluate((element) => getComputedStyle(element).backgroundColor);
       expect(await ground()).toMatch(/\/ 0\.\d+\)$/);
+      // Thin enough for the wallpaper to be seen, in a dark theme too.
+      const thickness = async () => Number(/\/ (0\.\d+)\)$/.exec(await ground())?.[1]);
+      expect(await thickness()).toBeLessThan(0.4);
+      await page.evaluate(() => (document.documentElement.dataset.theme = document.documentElement.dataset.term = "dark"));
+      expect(await thickness()).toBeLessThan(0.4);
+      await page.evaluate(() => (document.documentElement.dataset.theme = document.documentElement.dataset.term = "light"));
       /** How much of a row's first eight cells is opaque, and of the last cell of the screen. */
       const opaque = () =>
         host.evaluate((element) => {
