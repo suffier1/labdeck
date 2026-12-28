@@ -142,6 +142,15 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
   const dot = (tab: Tab) => dots[tab] && <span className="dot ws-new" role="img" aria-label={t.changed} />;
   const names: Record<Tab, string> = { terminal: t.terminal, tool: t.tool, agent: t.agent };
   const tabs = wide ? TABS.filter((tab) => tab !== "tool") : TABS;
+  const selected = wide ? left.side : left.tab;
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (tabs.indexOf(selected) + step + tabs.length) % tabs.length;
+    show(tabs[index]);
+    event.currentTarget.querySelectorAll("button")[index]?.focus();
+  }
   const fold = (which: "side" | "tool", label: string) => (
     <button className="tb-btn icon" aria-label={label} title={label} data-fold={which} onClick={() => leave({ folded: which })}>
       <Icon.sidebar />
@@ -171,7 +180,7 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
                 AI 연결
               </button>
             )}
-            <button className="tb-btn" onClick={() => setAsking("favourites")}>
+            <button className="tb-btn" aria-label={t.favourites} title={t.favourites} onClick={() => setAsking("favourites")}>
               <Icon.star />
               <span className="ws-word">{t.favourites}</span>
             </button>
@@ -193,9 +202,9 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
             {both ? (
               <b className="ws-title">{t.terminal}</b>
             ) : (
-              <div className="ws-tabs" role="tablist" aria-label={workspace.name}>
+              <div className="ws-tabs" role="tablist" aria-label={workspace.name} onKeyDown={moveTab}>
                 {tabs.map((tab) => (
-                  <button key={tab} className="tab" role="tab" aria-selected={wide ? left.side === tab : left.tab === tab} onClick={() => show(tab)}>
+                  <button key={tab} className="tab" role="tab" tabIndex={selected === tab ? 0 : -1} aria-selected={selected === tab} onClick={() => show(tab)}>
                     {names[tab]}
                     {dot(tab)}
                   </button>
@@ -262,7 +271,7 @@ function Opened({ workspace, data, failed, change }: { workspace: Workspace; dat
               </div>
             </Part>
             <Part shown={shown.agent} front={front} seen={seen}>
-              <AgentPane workspace={workspace} agents={data.agents} change={change} onAsk={setAsking} />
+              <AgentPane workspace={workspace} agents={data.agents} change={change} onAsk={setAsking} onShow={show} />
             </Part>
           </div>
 

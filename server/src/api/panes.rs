@@ -120,17 +120,22 @@ impl Target {
 /// Read the cursor and the pane in one tmux command queue. Copy mode, a
 /// missing cursor, or a screen we cannot account for stays in the terminal.
 async fn codex_input(state: &AppState, pane: &PaneId, pasted: Option<&str>) -> Result<bool, ApiError> {
-    let capture = if pasted.is_some() { "-p" } else { "-pe" };
-    let snapshot = state.tmux.run(&[
-        "display-message", "-p", "-t", pane.as_str(), "#{cursor_x} #{cursor_y} #{pane_in_mode}",
-        ";", "capture-pane", capture, "-t", pane.as_str(),
-    ]).await.map_err(tmux_error)?;
-    let Some((cursor, screen)) = snapshot.split_once('\n') else { return Ok(false) };
-    let Some(position) = cursor.strip_suffix(" 0") else { return Ok(false) };
-    Ok(match pasted {
-        None => claude::codex::empty_input(screen, position),
-        Some(text) => claude::codex::pasted_input(screen, position, text),
-    })
+    // A fresh Codex TUI can still be drawing its welcome screen 150 ms after
+    // the paste. Only a known empty prompt warrants another look, never a second paste.
+    for delay in [0, 60, 100, 180, 300, 450] {
+        if delay > 0 { tokio::time::sleep(Duration::from_millis(delay)).await; }
+        let snapshot = state.tmux.run(&[
+            "display-message", "-p", "-t", pane.as_str(), "#{cursor_x} #{cursor_y} #{pane_in_mode}",
+            ";", "capture-pane", "-pe", "-t", pane.as_str(),
+        ]).await.map_err(tmux_error)?;
+        let Some((cursor, screen)) = snapshot.split_once('\n') else { return Ok(false) };
+        let Some(position) = cursor.strip_suffix(" 0") else { return Ok(false) };
+        let Some(text) = pasted else { return Ok(claude::codex::empty_input(screen, position)) };
+        if !claude::codex::empty_input(screen, position) {
+            return Ok(claude::codex::pasted_input(screen, position, text));
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the Claude pane's screen shows something that waits for a choice.
@@ -193,13 +198,11 @@ async fn submit(state: &AppState, pane: &PaneId, body: &Message) -> Result<(), A
     // Claude Code takes a moment to absorb a paste; an Enter sent with it can be swallowed.
     tokio::time::sleep(Duration::from_millis(150)).await;
     // A prompt that came up meanwhile would take the Enter as a yes.
+    let codex = original.kind() == "codex";
+    let ready = !codex || codex_input(state, pane, Some(&body.text)).await?;
     let current = agent(state, pane).await?;
     body.target.check(&current)?;
-    let ready = if current.kind() == "codex" {
-        codex_input(state, pane, Some(&body.text)).await?
-    } else {
-        !asks(state, pane).await?
-    };
+    let ready = ready && (codex || !asks(state, pane).await?);
     if !same_agent(&original, &current) || !ready {
         return Err(ApiError::conflict("needs_terminal", "보내는 사이에 화면이 바뀌어 중단했습니다. 글이 터미널의 입력칸에 남아 있을 수 있습니다."));
     }
@@ -314,6 +317,7 @@ fn moved() -> ApiError {
 
 fn same_agent(original: &Info, current: &Info) -> bool {
     original.located.session_id == current.located.session_id && original.located.process_id == current.located.process_id
+        && original.located.pid == current.located.pid
 }
 
 /// Brings the pointer of the menu on screen to `to`, looking at the screen after each arrow key.
