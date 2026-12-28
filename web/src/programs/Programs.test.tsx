@@ -69,7 +69,7 @@ describe("Programs screen", () => {
     expect(screen.queryByRole("button", { name: /Antigravity/ })).toBeNull();
     expect(post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Codex 시작" }));
-    expect(post).toHaveBeenCalledWith(endpoint, { kind: "codex", expected: "none" });
+    expect(post).toHaveBeenCalledWith(endpoint, { kind: "codex", folder: "/home/me/chip", expected: "none" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Codex 시작" })).toBeEnabled());
   });
 
@@ -130,7 +130,7 @@ describe("Programs screen", () => {
     expect(post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "끝내고 변경" }));
     await waitFor(() => expect(closed).toHaveBeenCalled());
-    expect(post).toHaveBeenCalledWith(endpoint, { kind: "codex", replace: true, expected: "first" });
+    expect(post).toHaveBeenCalledWith(endpoint, { kind: "codex", folder: "/home/me/chip", replace: true, expected: "first" });
     expect(del).not.toHaveBeenCalled();
   });
 
@@ -147,6 +147,17 @@ describe("Programs screen", () => {
     expect(post).toHaveBeenCalledOnce();
     expect(del).not.toHaveBeenCalled();
     expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("does not change projects underneath an open AI confirmation", () => {
+    const dialog = (folder: string) => (
+      <AgentDialog workspace={{ ...attached, folder }} agents={agents} switching change={change} onClose={vi.fn()} />
+    );
+    const { rerender } = render(dialog("/home/me/chip"));
+    expect(screen.getByText(/시작할 폴더.*chip/)).toBeVisible();
+    rerender(dialog("/home/me/another"));
+    expect(screen.getByRole("alert")).toHaveTextContent("폴더가 바뀌었습니다");
+    expect(screen.getByRole("button", { name: "끝내고 변경" })).toBeDisabled();
   });
 
   it("does not silently switch to another CLI if the selected one disappears", () => {

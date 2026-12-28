@@ -69,7 +69,8 @@ export function AgentPane({ workspace, agents, change, onAsk, onShow }: PaneProp
     setStarting(kind);
     setError("");
     try {
-      await change(() => api.post<Workspace>(`/api/programs/workspaces/${workspace.id}/agent`, { kind, expected: agent ? agent.version : "none" }));
+      const body = { kind, folder: workspace.folder, expected: agent ? agent.version : "none" };
+      await change(() => api.post<Workspace>(`/api/programs/workspaces/${workspace.id}/agent`, body));
       setTerminalFor(undefined);
     } catch (e) {
       setError(reason(e));
@@ -159,6 +160,7 @@ export function AgentPane({ workspace, agents, change, onAsk, onShow }: PaneProp
 export function AgentDialog({ workspace, agents, switching, change, onClose }: Props & { switching: boolean; onClose: () => void }) {
   const warning = useId();
   const [original] = useState(workspace.agent);
+  const [folder] = useState(workspace.folder);
   const others = agents.filter((one) => one.available && one.kind !== original?.kind);
   const [next, setNext] = useState(others[0]?.kind ?? "");
   const [busy, setBusy] = useState(false);
@@ -170,6 +172,7 @@ export function AgentDialog({ workspace, agents, switching, change, onClose }: P
   const hint = workspace.terminal && displayHint(workspace.display);
   let problem = "";
   if (stale) problem = "연결된 AI가 바뀌었습니다. 현재 상태를 다시 확인해 주세요.";
+  else if (switching && folder !== workspace.folder) problem = "작업 폴더가 바뀌었습니다. 폴더를 확인한 뒤 다시 선택하세요.";
   else if (!expected) problem = refresh;
   else if (switching && !workspace.terminal) problem = needTerminal;
   else if (switching && !others.some((one) => one.kind === next)) problem = "선택한 AI를 지금 사용할 수 없습니다. 설치 상태를 확인하거나 다른 AI를 선택하세요.";
@@ -179,7 +182,7 @@ export function AgentDialog({ workspace, agents, switching, change, onClose }: P
     setError("");
     const path = `/api/programs/workspaces/${workspace.id}/agent`;
     try {
-      if (switching) await change(() => api.post<Workspace>(path, { kind: next, replace: true, expected }));
+      if (switching) await change(() => api.post<Workspace>(path, { kind: next, folder, replace: true, expected }));
       else await change(() => api.del(`${path}?expected=${encodeURIComponent(expected)}`));
       onClose();
     } catch (e) {
@@ -202,6 +205,7 @@ export function AgentDialog({ workspace, agents, switching, change, onClose }: P
               </button>
             ))}
           </div>
+          <p className="muted">{t.agentFolder(folder)}</p>
           {hint && <p role="status">{hint}</p>}
         </>
       ) : (
