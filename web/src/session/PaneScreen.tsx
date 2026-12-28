@@ -6,8 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/700.css";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
-import { useNavigate } from "react-router-dom";
-import { viewUrl } from "../files/format";
+import { useLook } from "../files/look";
 import { readPref, terminalFontSize } from "../prefs";
 import { strings } from "../strings";
 import { terminalColours, terminalFont, THEME_CHANGED } from "../theme";
@@ -309,9 +308,7 @@ export function PaneScreen(props: Props) {
   const handle = useRef<PaneHandle | null>(null);
   const now = useRef(props);
   now.current = props;
-  const go = useNavigate();
-  const navigate = useRef(go);
-  navigate.current = go;
+  const [lookAt, looking] = useLook();
   const leads = Boolean(props.fitTo);
   const current = useRef<((on: boolean) => void) | null>(null);
   const isCurrent = props.current ?? true;
@@ -381,7 +378,7 @@ export function PaneScreen(props: Props) {
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
     term.open(element);
-    term.registerLinkProvider(handedLinks(term, (path) => navigate.current(viewUrl(path))));
+    term.registerLinkProvider(handedLinks(term, lookAt));
     drawNow.current = selectionWaits(term);
     keepReversed(term);
     // Drawn with WebGL again, its cursor blinks again.
@@ -513,7 +510,21 @@ export function PaneScreen(props: Props) {
       if (!space || !each) return null;
       return { cols: Math.floor(space.clientWidth / each.w), rows: Math.floor(space.clientHeight / each.h) };
     };
-    const wanted = () => (mode === "fit" ? (fit.proposeDimensions() ?? null) : mode === "tile" ? windowSize() : null);
+    let lastFit: { layout: string; size: { cols: number; rows: number } } | undefined;
+    const wanted = () => {
+      if (mode !== "fit") return mode === "tile" ? windowSize() : null;
+      const { clientWidth, clientHeight } = element;
+      if (!clientWidth || !clientHeight) return null;
+      const size = fit.proposeDimensions();
+      if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return null;
+      // xterm divides a rounded canvas width by the current number of columns.
+      // Another device's grid can move a column across the rounding boundary
+      // while this window is hidden. Keep our own fit for that one-column drift.
+      const layout = [clientWidth, clientHeight, window.devicePixelRatio, element.dataset.renderer, term.options.fontFamily, term.options.fontSize].join("/");
+      if (lastFit?.layout === layout && lastFit.size.rows === size.rows && Math.abs(lastFit.size.cols - size.cols) <= 1) return lastFit.size;
+      lastFit = { layout, size };
+      return size;
+    };
     const tellCell = () => {
       const each = cell();
       if (each) now.current.onCell?.(each.w, each.h);
@@ -729,8 +740,13 @@ export function PaneScreen(props: Props) {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sent = "";
-    const refit = () => {
+    const refit = ([entry]: ResizeObserverEntry[]) => {
       if (timer) clearTimeout(timer);
+      // A quick hide and restore can both fall inside the debounce interval.
+      if (mode === "fit" && (!entry.contentRect.width || !entry.contentRect.height)) {
+        sent = "";
+        return;
+      }
       timer = setTimeout(() => {
         const next = wanted();
         if (!next || !Number.isFinite(next.cols)) {
@@ -788,5 +804,10 @@ export function PaneScreen(props: Props) {
     };
   }
 
-  return <div className="term-host" ref={host} />;
+  return (
+    <>
+      <div className="term-host" ref={host} />
+      {looking}
+    </>
+  );
 }

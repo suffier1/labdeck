@@ -4,6 +4,7 @@ import { api, type Conversation as Page } from "../api";
 import type { ConversationListener } from "../events";
 import { Seen } from "../shell/seen";
 import Conversation from "./Conversation";
+import { addTaker } from "./keyboard";
 
 let connected = true;
 let socket = new AbortController();
@@ -55,6 +56,37 @@ test("hidden chats release the watch slot and read the latest page again when sh
   await act(async () => { fireEvent(document, new Event("visibilitychange")); });
   expect(client.watch).toHaveBeenCalledTimes(3);
   expect(get).toHaveBeenCalledTimes(3);
+});
+
+test.each(["overlap", "gap", "replacement", "following"])("a hidden conversation resumes at the right page after %s", async (reason) => {
+  const fresh = { ...page, before: 800, items: [{ ...page.items[0], id: "new" }] };
+  const get = vi.spyOn(api, "get")
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce(reason === "overlap" ? page : fresh)
+    .mockResolvedValueOnce(reason === "replacement" ? earlier : page)
+    .mockResolvedValue(empty);
+  const view = render(chat());
+  await act(async () => {});
+  const list = screen.getByTestId("conversation-list");
+  Object.defineProperty(list, "clientHeight", { value: 100 });
+  Object.defineProperty(list, "scrollHeight", { value: 2000 });
+  list.scrollTop = reason === "following" ? 1900 : 900;
+  fireEvent.scroll(list);
+  view.rerender(chat("one", false));
+  expect(get).toHaveBeenCalledTimes(1);
+  await act(async () => view.rerender(chat()));
+  if (reason === "gap" || reason === "replacement") {
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(get.mock.calls[2][0]).toContain("before=800");
+    expect(get.mock.calls[2][0]).toContain("session_id=one");
+    expect(get.mock.calls[2][0]).toContain("limit=200");
+  } else expect(get).toHaveBeenCalledTimes(2);
+  list.scrollTop = 0;
+  fireEvent.scroll(list);
+  // Only a confirmed overlap keeps the reader's own history cursor.
+  const before = reason === "overlap" || reason === "gap" ? 50 : 800;
+  expect(get).toHaveBeenLastCalledWith(`/api/panes/%2534/conversation?before=${before}&session_id=one`);
+  await act(async () => {});
 });
 
 test("a page interrupted by reconnect can be fetched again even when the latest pages overlap", async () => {
@@ -351,6 +383,58 @@ test.each(["refused", "new draft", "different chat", "disconnected"])("a pending
   expect(props.onOpenTerminal).not.toHaveBeenCalled();
   if (reason === "new draft") expect(box()).toHaveValue("working");
   if (reason === "refused") expect(box()).toHaveValue("/model");
+});
+
+test("a neighbouring terminal cannot take the next keystroke when Codex attaches its first thread", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.spyOn(api, "get").mockResolvedValue(empty);
+  const post = vi.spyOn(api, "post").mockResolvedValue(undefined);
+  const view = render(chat("pending-80"));
+  await act(async () => {});
+  const terminal = document.createElement("div");
+  terminal.tabIndex = -1;
+  document.body.append(terminal);
+  const remove = addTaker({ field: terminal, wanted: () => true, take: () => terminal.focus(), lead() {} });
+  try {
+    box().focus();
+    type("first");
+    await act(async () => { fireEvent.keyDown(box(), { key: "Enter" }); });
+    type("second");
+    await act(async () => view.rerender(chat("recorded")));
+    fireEvent.keyDown(document.activeElement!, { key: "a" });
+    expect(terminal).not.toHaveFocus();
+    expect(box()).toHaveFocus();
+    expect(box()).toHaveValue("");
+    expect(restore()).toBeVisible();
+    expect(post).toHaveBeenCalledOnce();
+  } finally {
+    remove();
+    terminal.remove();
+    vi.clearAllTimers();
+  }
+});
+
+test.each(["other field", "other process", "other pane", "lost connection", "another thread"])("Codex does not claim focus after %s", async (reason) => {
+  vi.spyOn(api, "get").mockResolvedValue(empty);
+  const view = render(chat(reason === "another thread" ? "one" : "pending-80"));
+  await act(async () => {});
+  box().focus();
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  try {
+    if (reason === "other field") elsewhere.focus();
+    if (reason === "lost connection") socket.abort();
+    const pane = reason === "other pane" ? "%35" : props.pane;
+    const processId = reason === "other process" ? "81" : props.processId;
+    await act(async () => view.rerender(
+      <Seen.Provider value={true}><Conversation {...props} pane={pane} processId={processId} sessionId="recorded" /></Seen.Provider>,
+    ));
+    expect(box()).not.toHaveFocus();
+    if (reason === "other field") expect(elsewhere).toHaveFocus();
+  } finally {
+    elsewhere.remove();
+  }
 });
 
 test("a second pending send stays editable both during and after the first POST, even if /new went unseen", async () => {

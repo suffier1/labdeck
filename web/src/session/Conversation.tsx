@@ -59,17 +59,24 @@ export default function Conversation(props: Props) {
   }, [kind, sessionId, processId]);
   const { connected, snapshotSignal } = useEvents();
   const seen = useVisible();
-  const live = seen && connected ? snapshotSignal : null;
+  const live = seen && connected && !snapshotSignal?.aborted ? snapshotSignal : null;
   // A reset can reuse the same pending process id without exposing the thread in between.
   const [session, setSession] = useState(0);
   const reset = useCallback(() => setSession((n) => n + 1), []);
   const visit = pendingCodex(target) ? live : null;
   const box = useMemo(() => mailbox(pane, target), [pane, target, processId, visit, session]);
-  return <Talk key={processId ? `${box}@${processId}` : box} {...props} processId={processId} box={box} target={target} live={live} seen={seen} session={session} reset={reset} />;
+  // The first Codex thread replaces the pending editor. Only its keyboard focus can
+  // follow that change, within the same visible pane, live connection and process.
+  const pendingFocus = useMemo(() => processId && live ? { held: false } : undefined, [pane, processId, live]);
+  return (
+    <Talk key={processId ? `${box}@${processId}` : box} {...props} processId={processId} box={box} target={target}
+      live={live} seen={seen} session={session} reset={reset} pendingFocus={pendingFocus} />
+  );
 }
 
 interface TalkProps extends Props {
   target: Target;
+  pendingFocus?: { held: boolean };
   box: string;
   live: AbortSignal | null;
   seen: boolean;
@@ -77,7 +84,7 @@ interface TalkProps extends Props {
   reset: () => void;
 }
 
-function Talk({ pane, state, background, onOpenTerminal, target, box, processId, live, seen, session, reset }: TalkProps) {
+function Talk({ pane, state, background, onOpenTerminal, target, box, processId, live, seen, session, reset, pendingFocus }: TalkProps) {
   const client = useEventsClient();
   const active = !!live;
   const startingCodex = pendingCodex(target);
@@ -156,17 +163,18 @@ function Talk({ pane, state, background, onOpenTerminal, target, box, processId,
   rows.current = items;
 
   // A page of bookkeeping lines can be empty even when there are older messages.
-  // Find the actual boundary before enabling sends, including on the first read.
+  // Find the actual boundary before enabling sends. An optional look back stops after one request.
   const fetchPage = useCallback(
-    async (cursor: number | null, signal: AbortSignal): Promise<Page> => {
+    async (cursor: number | null, signal: AbortSignal, onePageLimit?: number): Promise<Page> => {
       for (;;) {
         const params = new URLSearchParams();
         if (cursor !== null) params.set("before", String(cursor));
         if (target.session_id) params.set("session_id", target.session_id);
+        if (onePageLimit) params.set("limit", String(onePageLimit));
         // Safari before 17 has no `size` on it.
         const query = params.toString();
         const page = await api.get<Page>(`/api/panes/${idPath(pane)}/conversation${query && `?${query}`}`);
-        if (signal.aborted || !page.available || page.items.length || page.before === null) return page;
+        if (onePageLimit || signal.aborted || !page.available || page.items.length || page.before === null) return page;
         if (cursor !== null && page.before >= cursor) throw new Error("Invalid conversation cursor");
         cursor = page.before;
       }
@@ -253,7 +261,19 @@ function Talk({ pane, state, background, onOpenTerminal, target, box, processId,
       reset();
     });
     const unwatch = client.watch(pane);
-    fetchPage(null, controller.signal).then(
+    const refresh = async () => {
+      const { signal } = controller;
+      const page = await fetchPage(null, signal);
+      const last = lastItem.current;
+      if (signal.aborted || !shown.current || !page.available || stick.current || !last ||
+          page.before === null || page.items.some((item) => item.id === last)) return page;
+      // More than a page arrived while the reader was away. Try one bounded read
+      // to join the two lists, only at the very last item we showed.
+      const gap = await fetchPage(page.before, signal, 200);
+      const at = gap.items.findIndex((item) => item.id === last);
+      return !gap.available || at < 0 ? page : { ...page, items: [...gap.items.slice(at), ...page.items] };
+    };
+    refresh().then(
       (page) => {
         if (controller.signal.aborted) return;
         const behind = early ?? [];
@@ -389,7 +409,9 @@ function Talk({ pane, state, background, onOpenTerminal, target, box, processId,
   }
 
   function toEnd(el: HTMLElement) {
-    el.scrollTop = el.scrollHeight;
+    // Rows can be measured before the browser reports this scroll. Let the
+    // virtualizer keep the end in view instead of correcting the old offset.
+    virtualizer.scrollToEnd();
     end.current = { height: el.scrollHeight, view: el.clientHeight };
   }
 
@@ -467,7 +489,7 @@ function Talk({ pane, state, background, onOpenTerminal, target, box, processId,
         </button>
       )}
       <div className="chat-foot" ref={foot}>
-        <Composer pane={pane} mailbox={box} target={target} state={state} processId={processId}
+        <Composer pane={pane} mailbox={box} target={target} state={state} processId={processId} pendingFocus={pendingFocus}
           ready={ready} pendingSent={startingCodex && sent.length > 0} onSend={send} onOpenTerminal={onOpenTerminal} />
       </div>
     </div>
