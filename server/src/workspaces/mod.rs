@@ -614,6 +614,28 @@ fn agent_status(state: &AppState, place: &Place, generation: u64) -> (bool, Stri
     (alive, format!("{generation}-{}-{shell}-{front}", place.pane.as_str().trim_start_matches('%')))
 }
 
+/// A job started by the owner after an AI exits is not the AI they agreed to replace.
+fn check_replacement(state: &AppState, place: &Place, kind: Option<Kind>) -> Result<(), ApiError> {
+    let Some(kind) = kind else { return Err(agent_changed()) };
+    let proc = &state.config.proc_dir;
+    let group = shell::front(proc, &place.pid.to_string()).ok_or_else(agent_changed)?;
+    let dir = proc.join(group);
+    let command = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+    let program = command.trim();
+    if program == kind.name() { return Ok(()); }
+    // The npm launcher can own the foreground process group.
+    if matches!(program, "node" | "nodejs") {
+        use std::io::Read;
+        if let Ok(mut file) = std::fs::File::open(dir.join("cmdline")) {
+            let mut args = [0; 4096];
+            let n = file.read(&mut args).unwrap_or_default();
+            let script = args[..n].split(|c| *c == 0).nth(1).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or_default();
+            if Path::new(script).file_stem().is_some_and(|s| s == kind.name()) { return Ok(()); }
+        }
+    }
+    Err(ApiError::conflict("agent_changed", "AI 창에서 다른 프로그램이 실행 중입니다. 터미널에서 먼저 확인하세요."))
+}
+
 fn agent_changed() -> ApiError {
     ApiError::conflict("agent_changed", "연결된 AI가 바뀌었습니다. 현재 상태를 확인하고 다시 선택해 주세요.")
 }
@@ -671,6 +693,7 @@ pub async fn start_agent(
                 if agent_status(&state, &old, generation).1 != version {
                     return Err(agent_changed());
                 }
+                check_replacement(&state, &old, workspace.record().agent)?;
                 ops::kill_pane(&state.tmux, &old.pane).await.map_err(tmux_error)?;
             }
             if replace || last.is_none() {
@@ -701,6 +724,9 @@ pub async fn end_agent(state: &AppState, workspace: &Workspace, expected: Option
     let agent = place(state, workspace, "agent").await?.ok_or_else(|| ApiError::not_found("이 작업 공간에는 에이전트가 없습니다."))?;
     if expected.is_some_and(|seen| seen != agent_status(state, &agent, workspace.record().generation).1) {
         return Err(agent_changed());
+    }
+    if expected.is_some() && agent.busy(&state.config.proc_dir) {
+        check_replacement(state, &agent, workspace.record().agent)?;
     }
     ops::kill_pane(&state.tmux, &agent.pane).await.map_err(tmux_error)?;
     changed(state);

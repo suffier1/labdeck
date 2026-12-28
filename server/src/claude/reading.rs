@@ -219,7 +219,7 @@ impl Reading {
             line.clear();
             // An embedded image or a model request can be much larger than the dashboard.
             // Skip oversized records without keeping an attachment-sized buffer per session.
-            const SUMMARY_LINE: u64 = 512 * 1024;
+            const SUMMARY_LINE: u64 = 4 * 1024 * 1024; // Same boundary for image-bearing requests as chat.
             let read = if self.codex.is_some() {
                 std::io::Read::take(&mut lines, SUMMARY_LINE).read_until(b'\n', &mut line)?
             } else {

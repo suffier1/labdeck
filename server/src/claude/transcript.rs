@@ -582,7 +582,8 @@ pub fn image(path: &Path, at: u64, block: usize, part: Option<usize>) -> Option<
     }
     file.seek(SeekFrom::Start(at)).ok()?;
     let mut line = Vec::new();
-    io::BufRead::read_until(&mut io::BufReader::new(file.take(MAX_IMAGE_LINE)), b'\n', &mut line).ok()?;
+    let limit = if super::is_codex(path) { MAX_LINE as u64 + 1 } else { MAX_IMAGE_LINE };
+    io::BufRead::read_until(&mut io::BufReader::new(file.take(limit)), b'\n', &mut line).ok()?;
     if super::is_codex(path) {
         return rollout::image(&line, block, part);
     }

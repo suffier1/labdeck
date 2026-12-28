@@ -144,7 +144,7 @@ async fn follow(state: &AppState, watched: &mut Follow) -> Option<String> {
                 .await
                 .unwrap_or(0);
             watched.at = Some((path, end));
-            return changed.then(|| json!({"type": "conversation", "pane": watched.pane, "reset": true, "items": []}).to_string());
+            return changed.then(|| json!({"type": "conversation", "pane": watched.pane, "session_id": info.located.session_id, "reset": true, "items": []}).to_string());
         }
     };
     let reading = path.clone();
@@ -153,7 +153,7 @@ async fn follow(state: &AppState, watched: &mut Follow) -> Option<String> {
     if items.is_empty() {
         return None;
     }
-    Some(json!({"type": "conversation", "pane": watched.pane, "items": items}).to_string())
+    Some(json!({"type": "conversation", "pane": watched.pane, "session_id": info.located.session_id, "items": items}).to_string())
 }
 
 async fn serve(state: AppState, mut socket: WebSocket, device: i64) {
@@ -199,8 +199,13 @@ async fn serve(state: AppState, mut socket: WebSocket, device: i64) {
                                 return;
                             }
                         } else if let Ok(Incoming::Watch { panes }) = serde_json::from_str(&text) {
-                            watching.retain(|w| panes.contains(&w.pane));
-                            for pane in panes.into_iter().take(MAX_WATCHED) {
+                            let mut requested = Vec::with_capacity(MAX_WATCHED);
+                            for pane in panes {
+                                if !requested.contains(&pane) { requested.push(pane); }
+                                if requested.len() == MAX_WATCHED { break; }
+                            }
+                            watching.retain(|w| requested.contains(&w.pane));
+                            for pane in requested {
                                 if !watching.iter().any(|w| w.pane == pane) {
                                     // Find its session now, so following starts from this moment.
                                     crate::claude::inspect(&state, &pane).await;

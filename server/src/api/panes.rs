@@ -32,6 +32,7 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Deserialize)]
 struct PageQuery {
+    session_id: Option<String>,
     before: Option<u64>,
     limit: Option<usize>,
 }
@@ -45,6 +46,9 @@ async fn conversation(
     let Some(info) = claude::inspect(&state, &pane).await else {
         return Ok(Json(json!({"available": false, "state": null, "items": [], "before": null})));
     };
+    if query.session_id.as_deref().is_some_and(|id| id != info.located.session_id) {
+        return Err(moved());
+    }
     if info.located.transcript.as_os_str().is_empty() {
         return Ok(Json(json!({"available": true, "state": info.state.as_str(), "items": [], "before": null})));
     }
@@ -124,6 +128,16 @@ async fn asks(state: &AppState, pane: &PaneId, info: &Info) -> Result<bool, ApiE
 async fn typeable(state: &AppState, pane: &PaneId, target: &Target) -> Result<Info, ApiError> {
     let info = agent(state, pane).await?;
     target.check(&info)?;
+    // A terminal draft belongs to its author. An empty Codex composer places
+    // the cursor just after "› ". Never append a web message to someone else's text.
+    if info.kind() == "codex" {
+        let position = state.tmux.run(&["display-message", "-p", "-t", pane.as_str(), "#{cursor_x} #{cursor_y}"]).await.map_err(tmux_error)?;
+        let screen = state.tmux.run(&["capture-pane", "-p", "-t", pane.as_str()]).await.map_err(tmux_error)?;
+        if !claude::codex::empty_input(&screen, position.trim()) {
+            return Err(ApiError::conflict("needs_terminal", "터미널에 작성 중인 글이 있거나 입력창이 준비되지 않았습니다. 터미널을 확인하세요."));
+        }
+        return Ok(info);
+    }
     if info.state.needs_terminal() || asks(state, pane, &info).await? {
         return Err(ApiError::conflict("needs_terminal", "지금은 채팅을 보낼 수 없습니다. 터미널에서 선택지나 입력 상태를 확인하세요."));
     }

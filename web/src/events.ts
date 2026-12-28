@@ -4,7 +4,7 @@ import { keyed, type Item, type ItemPatch, type Snapshot } from "./api";
 import { announceSignedOut, askIfSignedOut, SIGNED_OUT, silenceWatch, type SilenceWatch } from "./live";
 
 /** `again` says the pane went on with another session: what is shown is to be read anew. */
-export type ConversationListener = (items: (Item | ItemPatch)[], again: boolean) => void;
+export type ConversationListener = (items: (Item | ItemPatch)[], again: boolean, sessionId?: string) => void;
 
 type SocketLike = Pick<WebSocket, "send" | "close" | "readyState"> & {
   onopen: ((event: Event) => void) | null;
@@ -133,7 +133,7 @@ export class EventsClient {
     };
     socket.onmessage = (event) => {
       silence.heard();
-      let frame: { type?: string; snapshot?: Snapshot; pane?: string; items?: (Item | ItemPatch)[]; reset?: boolean };
+      let frame: { type?: string; snapshot?: Snapshot; pane?: string; session_id?: string; items?: (Item | ItemPatch)[]; reset?: boolean };
       try {
         frame = JSON.parse(String(event.data));
       } catch {
@@ -142,7 +142,10 @@ export class EventsClient {
       if (frame.type === "tmux" && frame.snapshot) {
         this.set({ snapshot: frame.snapshot });
       } else if (frame.type === "conversation" && frame.pane && frame.items) {
-        for (const listener of this.conversation.get(frame.pane) ?? []) listener(frame.items, frame.reset === true);
+        for (const listener of this.conversation.get(frame.pane) ?? []) {
+          if (frame.session_id) listener(frame.items, frame.reset === true, frame.session_id);
+          else listener(frame.items, frame.reset === true);
+        }
       } else if (frame.type === "programs") {
         for (const listener of this.programs) listener();
       }

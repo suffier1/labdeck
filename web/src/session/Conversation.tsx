@@ -122,10 +122,12 @@ function Talk({ pane, state, onOpenTerminal, target, box }: Props & { target: Ta
 
   const fetchPage = useCallback(
     async (cursor: number | null): Promise<Page> => {
-      const query = cursor === null ? "" : `?before=${cursor}`;
-      return api.get<Page>(`/api/panes/${idPath(pane)}/conversation${query}`);
+      const query = new URLSearchParams();
+      if (cursor !== null) query.set("before", String(cursor));
+      if (target.session_id) query.set("session_id", target.session_id);
+      return api.get<Page>(`/api/panes/${idPath(pane)}/conversation${query.size ? "?" + query : ""}`);
     },
-    [pane],
+    [pane, target],
   );
 
   /** Fetches the page before what is shown. Pages can be empty (bookkeeping lines only), so it keeps going. */
@@ -166,7 +168,8 @@ function Talk({ pane, state, onOpenTerminal, target, box }: Props & { target: Ta
     before.current = null;
     stick.current = true;
     end.current = { height: 0, view: 0 };
-    const unlisten = client.onConversation(pane, (incoming, again) => {
+    const unlisten = client.onConversation(pane, (incoming, again, sessionId) => {
+      if (sessionId && target.session_id && sessionId !== target.session_id) return;
       if (!again) return setThread((now) => addNewer(now, incoming));
       outbox.dropCommands(box);
       setSession((n) => n + 1);

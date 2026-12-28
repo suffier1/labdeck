@@ -39,6 +39,15 @@ jobs:
           export LABDECK_TEST_CODEX="$RUNNER_TEMP/cli/node_modules/.bin/codex"
           "$LABDECK_TEST_CODEX" --version
           cargo test -p labdeck --target x86_64-unknown-linux-musl --test codex_cli -- --ignored --nocapture
+      - name: Headless Chromium on a private Linux runner
+        if: always()
+        run: |
+          cargo build -p labdeck --target x86_64-unknown-linux-musl
+          export LABDECK_E2E_BINARY="$PWD/target/x86_64-unknown-linux-musl/debug/labdeck"
+          cd web
+          npx playwright install chromium
+          npx playwright test --project=phone --project=tablet e2e/codex.spec.ts --workers=2
+          npx playwright test --project=phone e2e/chat.spec.ts e2e/agents.spec.ts e2e/conversation.spec.ts --workers=2
       - name: Linux musl tests
         if: always()
         run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl

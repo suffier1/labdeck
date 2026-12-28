@@ -117,6 +117,15 @@ fn primary(path: &Path) -> Option<bool> {
     Some(meta["source"].get("subagent").is_none() && meta["source"] != "subagent")
 }
 
+/// Cut off unfinished subagents from earlier runs of a resumed conversation.
+fn started(start: &str) -> i64 {
+    let mut boot: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut boot) } != 0 { return 0; }
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    now.as_secs() as i64 - boot.tv_sec + start.parse::<i64>().unwrap_or_default() / ticks - 1
+}
+
 fn session(config: &Config, pid: u32, start: &str, cwd: &str) -> Option<Located> {
     let proc = &config.proc_dir;
     let dir = proc.join(pid.to_string());
@@ -172,7 +181,7 @@ fn session(config: &Config, pid: u32, start: &str, cwd: &str) -> Option<Located>
         session_id,
         cwd: cwd.to_owned(),
         name: String::new(),
-        started: 0,
+        started: started(start),
         status_since: 0,
         status: None,
         waiting_for: None,
@@ -227,7 +236,8 @@ fn footer(screen: &str) -> String {
         .lines()
         .rev()
         .filter(|s| !s.trim().is_empty())
-        .take(3)
+        .take_while(|s| !s.trim_start().starts_with('›') && !s.trim_start().starts_with("──"))
+        .take(2)
         .map(str::trim)
         .collect::<Vec<_>>()
         .join(" ")
@@ -240,6 +250,13 @@ fn submission(line: &str) -> bool {
 
 fn approval(line: &str) -> bool {
     line.contains("enter to confirm") && line.contains("to cancel")
+}
+
+pub fn empty_input(screen: &str, position: &str) -> bool {
+    let Some((col, row)) = position.split_once(' ') else { return false };
+    let Some(line) = row.parse::<usize>().ok().and_then(|y| screen.lines().nth(y)) else { return false };
+    let start = line.len() - line.trim_start().len();
+    line.trim_start().starts_with('›') && col.parse::<usize>().ok() == Some(start + 2) && composer(screen)
 }
 
 /// Only paste into a visible composer. A permission, login, picker or unseen
@@ -397,6 +414,10 @@ mod tests {
         ));
         assert!(!composer("Choose a model\n› 1. test\n  2. test2"));
         assert!(!composer("$ "));
+        assert!(composer("› how to cancel this?\n──\ngpt-5 · ~"));
+        assert!(empty_input("──\n› Ask Codex\n──", "2 1"));
+        assert!(!empty_input("──\n› unanswered draft\n──", "16 1"));
+        assert!(!empty_input("──\n› text\n──", "2 0"));
     }
 
     #[test]

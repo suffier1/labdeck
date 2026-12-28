@@ -645,6 +645,14 @@ async fn an_agent_is_started_stopped_and_started_again_in_its_own_window() {
     p.tmux.run(&["send-keys", "-t", runs["agent"]["pane"].as_str().unwrap(), "q"]);
     let ended = p.until(id, |w| w["agent"]["alive"] == false).await;
     assert_eq!(ended["agent"]["pane"], runs["agent"]["pane"]);
+    // Another job started after the AI exits must survive a switch.
+    let terminal = ended["agent"]["pane"].as_str().unwrap();
+    p.tmux.run(&["send-keys", "-t", terminal, "sleep 60", "Enter"]);
+    let other = p.until(id, |w| w["agent"]["alive"] == true).await;
+    assert_eq!(p.refused(id, "agent", json!({"kind":"codex","replace":true,"expected":other["agent"]["version"]})).await.0, 409);
+    assert_eq!(p.tmux.run(&["display-message", "-p", "-t", terminal, "#{pane_current_command}"]), "sleep");
+    p.tmux.run(&["send-keys", "-t", terminal, "C-c"]);
+    p.until(id, |w| w["agent"]["alive"] == false).await;
     p.on(id, "agent", json!({"kind": "claude"})).await;
     wait_file(&bin.path().join("args"));
     let again = p.until(id, |w| w["agent"]["alive"] == true).await;
