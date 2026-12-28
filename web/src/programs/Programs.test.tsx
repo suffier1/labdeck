@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { Seen } from "../shell/seen";
 import { AgentDialog, AgentPane } from "./AgentPane";
 import Programs from "./Programs";
@@ -85,17 +85,78 @@ describe("Programs screen", () => {
     expect(await screen.findByTestId("agent-terminal")).toBeInTheDocument();
   });
 
+  it("explains how to reopen a missing terminal without starting anything", () => {
+    const show = vi.fn();
+    const post = vi.spyOn(api, "post").mockResolvedValue({});
+    render(<AgentPane workspace={{ ...workspace, terminal: null }} agents={agents} change={change} onAsk={vi.fn()} onShow={show} />);
+    expect(screen.getByRole("status")).toHaveTextContent("새 터미널");
+    expect(screen.getByRole("button", { name: "Codex 시작" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "터미널로 이동" }));
+    expect(show).toHaveBeenCalledWith("terminal");
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("never sends an unversioned end, even when an old server returns a pane", () => {
+    const legacy = { ...attached, agent: { ...attached.agent, version: undefined } };
+    const del = vi.spyOn(api, "del").mockResolvedValue(undefined);
+    const { rerender } = render(<AgentPane workspace={legacy} agents={agents} change={change} onAsk={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveTextContent("새로고침");
+    expect(screen.getByRole("button", { name: "끝내기" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /AI 변경/ })).toBeNull();
+    rerender(<AgentDialog workspace={legacy} agents={agents} switching={false} change={change} onClose={vi.fn()} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("새로고침");
+    fireEvent.click(screen.getByRole("button", { name: "끝내기" }));
+    expect(del).not.toHaveBeenCalled();
+  });
+
+  it("ends only the version shown in the confirmation", async () => {
+    const del = vi.spyOn(api, "del").mockResolvedValue(undefined);
+    const closed = vi.fn();
+    render(<AgentDialog workspace={attached} agents={agents} switching={false} change={change} onClose={closed} />);
+    expect(del).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "끝내기" }));
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(del.mock.calls).toEqual([[`${endpoint}?expected=first`]]);
+  });
+
   it("replaces just the confirmed AI, without closing the program first", async () => {
     const post = vi.spyOn(api, "post").mockResolvedValue({});
     const del = vi.spyOn(api, "del").mockResolvedValue(undefined);
     const closed = vi.fn();
     render(<AgentDialog workspace={attached} agents={agents} switching change={change} onClose={closed} />);
     expect(screen.getByRole("button", { name: "Codex" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "취소" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "끝내고 변경" })).toHaveAccessibleDescription(/Claude.*저장하지 않은 작업.*이전 대화/);
     expect(post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "끝내고 변경" }));
     await waitFor(() => expect(closed).toHaveBeenCalled());
     expect(post).toHaveBeenCalledWith(endpoint, { kind: "codex", replace: true, expected: "first" });
     expect(del).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open after a failed launch and never ends the old agent as a fallback", async () => {
+    const post = vi.spyOn(api, "post").mockRejectedValue(new ApiError(409, "agent_start_failed", "새 AI를 시작하지 못했습니다."));
+    const del = vi.spyOn(api, "del").mockResolvedValue(undefined);
+    const closed = vi.fn();
+    render(<AgentDialog workspace={attached} agents={agents} switching change={change} onClose={closed} />);
+    const confirm = screen.getByRole("button", { name: "끝내고 변경" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("새 AI를 시작하지 못했습니다.");
+    expect(confirm).toBeEnabled();
+    expect(post).toHaveBeenCalledOnce();
+    expect(del).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("does not silently switch to another CLI if the selected one disappears", () => {
+    const installed = agents.map((one) => ({ ...one, available: true }));
+    const dialog = (available: typeof agents) => <AgentDialog workspace={attached} agents={available} switching change={change} onClose={vi.fn()} />;
+    const { rerender } = render(dialog(installed));
+    fireEvent.click(screen.getByRole("button", { name: "Antigravity" }));
+    rerender(dialog(agents));
+    expect(screen.getByRole("alert")).toHaveTextContent("선택한 AI");
+    expect(screen.getByRole("button", { name: "끝내고 변경" })).toBeDisabled();
   });
 
   it.each([true, false])("refuses an old confirmation after another device restarts the AI (switching=%s)", (switching) => {

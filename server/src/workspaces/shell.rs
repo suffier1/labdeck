@@ -91,13 +91,36 @@ pub async fn new_session(tmux: &Tmux, workspace: &str, name: &str, folder: &str,
 }
 
 /// Opens a window with a shell in the workspace's session, for its terminal or its agent.
-pub async fn new_window(tmux: &Tmux, session: &SessionId, part: &str, folder: &str, display: &str) -> Result<PaneId> {
+pub async fn new_window(tmux: &Tmux, session: &SessionId, part: &str, folder: &str, display: &str) -> Result<(PaneId, u32)> {
     let (target, folder) = (format!("{session}:"), plain(folder));
     let name = if part == "starting" { "agent" } else { part };
-    let made = tmux.run(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-n", name, "-e", ops::PICTURES, "-c", &folder, "-t", &target]).await?;
-    let pane: PaneId = made.trim().parse().map_err(failed)?;
-    mark(tmux, &pane, part, display).await?;
-    Ok(pane)
+    let made = tmux.run(&["new-window", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-n", name, "-e", ops::PICTURES, "-c", &folder, "-t", &target]).await?;
+    let mut fields = made.split_whitespace();
+    let pane: PaneId = fields.next().unwrap_or_default().parse().map_err(failed)?;
+    let Some(pid) = fields.next().and_then(|pid| pid.parse::<u32>().ok()).filter(|pid| *pid > 0) else {
+        let _ = ops::kill_pane(tmux, &pane).await;
+        return Err(failed(()));
+    };
+    // Once new-window succeeds, a failure in either set-option must not leak the pane.
+    if let Err(error) = mark(tmux, &pane, part, display).await {
+        discard(tmux, &pane, pid).await;
+        return Err(error);
+    }
+    Ok((pane, pid))
+}
+
+/// A tmux restart or respawn can leave a different shell at the same id.
+pub(super) async fn kill_if_same(tmux: &Tmux, pane: &PaneId, pid: u32) -> Result<bool> {
+    let same = format!("#{{==:#{{pane_pid}},{pid}}}");
+    let kill = format!("kill-pane -t {pane}");
+    let answer = tmux.run(&["if-shell", "-F", "-t", pane.as_str(), &same, &kill, "display-message -p changed"]).await?;
+    Ok(answer.trim().is_empty())
+}
+
+pub(super) async fn discard(tmux: &Tmux, pane: &PaneId, pid: u32) {
+    if let Err(TmuxError::Failed(error)) = kill_if_same(tmux, pane, pid).await {
+        tracing::warn!(%pane, %error, "could not remove provisional pane");
+    }
 }
 
 /// The pane is the workspace's terminal no longer, but any other shell.
@@ -143,9 +166,14 @@ pub fn session_of(snapshot: &Snapshot, workspace: &str) -> Option<SessionId> {
 }
 
 pub fn part_of(snapshot: &Snapshot, workspace: &str, part: &str) -> Option<Place> {
+    part_at(snapshot, workspace, part, None)
+}
+
+/// During a switch both panes can be marked briefly. Never pick one by window order.
+pub fn part_at(snapshot: &Snapshot, workspace: &str, part: &str, id: Option<&PaneId>) -> Option<Place> {
     let session = snapshot.sessions.iter().find(|session| session.workspace == workspace)?;
     let mut panes = session.windows.iter().flat_map(|window| window.panes.iter().map(move |pane| (window, pane)));
-    let (window, pane) = panes.find(|(_, pane)| pane.part == part && !pane.dead)?;
+    let (window, pane) = panes.find(|(_, pane)| pane.part == part && !pane.dead && id.is_none_or(|id| id == &pane.id))?;
     Some(Place {
         session: session.id.clone(),
         window: window.id.clone(),
