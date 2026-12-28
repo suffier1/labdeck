@@ -69,6 +69,19 @@ it("keeps narrow workspace actions named and reaches display help without launch
   expect(post).not.toHaveBeenCalled();
 });
 
+it.each([true, false])("offers the correct recovery for a failed display (needs a terminal=%s)", async (needs_terminal) => {
+  const workspace = overview.workspaces[0];
+  const display = { ...workspace.display, state: "failed", why: "실패", needs_terminal };
+  vi.spyOn(api, "get").mockResolvedValue({ ...overview, workspaces: [{ ...workspace, display }] });
+  const post = vi.spyOn(api, "post").mockResolvedValue(workspace);
+  openWorkspace();
+  fireEvent.click(await screen.findByRole("tab", { name: "툴 창" }));
+  expect(screen.queryByRole("button", { name: needs_terminal ? "화면 다시 시작" : "새 터미널" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: needs_terminal ? "새 터미널" : "화면 다시 시작" }));
+  await waitFor(() => expect(post.mock.calls).toEqual([[`/api/programs/workspaces/w/${needs_terminal ? "terminal" : "display"}`]]));
+  expect(await screen.findByRole("tab", { name: needs_terminal ? "터미널" : "툴 창", selected: true })).toBeInTheDocument();
+});
+
 it("puts a favourite's line at the prompt once, however often it is pressed until it stands there", async () => {
   vi.spyOn(api, "get").mockResolvedValue(overview);
   let answer = () => undefined as void;
