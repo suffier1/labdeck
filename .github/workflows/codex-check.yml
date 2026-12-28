@@ -57,6 +57,14 @@ jobs:
             e2e/codex.spec.ts e2e/codex-workspace.spec.ts e2e/guide.spec.ts e2e/chat.spec.ts \
             e2e/agents.spec.ts e2e/conversation.spec.ts e2e/programs.spec.ts e2e/programs-tool.spec.ts \
             e2e/xpra-bridge.spec.ts e2e/files.spec.ts e2e/contrast.spec.ts
+      - name: Check chat position, keyboard focus and terminal size on resume
+        if: always()
+        working-directory: web
+        run: |
+          export LABDECK_E2E_BINARY="$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/debug/labdeck"
+          npx playwright test --project=tablet --workers=1 \
+            e2e/unseen.spec.ts e2e/terminal.spec.ts e2e/keyboard.spec.ts \
+            --grep 'a chat (put away|covered|scrolled up)|a terminal shown again|wheel|keyboard'
       - name: Linux musl tests
         if: always()
         run: cargo test --locked --workspace --no-fail-fast --target x86_64-unknown-linux-musl -- --test-threads=3
