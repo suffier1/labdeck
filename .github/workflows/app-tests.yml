@@ -12,6 +12,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 10
+      - name: Verify preview ancestry and source trees against the local build
+        run: |
+          preview=66ed1a7114fecba354eac8e74821b1f9140f2493
+          desktop=278b1b0febfec48c40fae98c1eafebfd6a92c3b9
+          test "$(git rev-parse "$preview^2")" = "$desktop"
+          test "$(git rev-parse "$preview^{tree}")" = "76eff9b6fa55119d6a28a05374097925f2e9d41b"
+          test "$(git rev-parse "$desktop^{tree}")" = "d703dfaf750392660bcaaa0bcaf933b2db32e91f"
+          for rev in "$preview" "$desktop" "$preview^1" "$desktop^1"; do
+            git show -s --format='%h %T %ai %ci' "$rev"
+            git cat-file -s "$rev"
+            git cat-file commit "$rev" | tail -c 1 | od -An -u1
+          done
       - name: Prepare tmux on the disposable runner
         run: |
           if ! command -v tmux; then sudo apt-get install -y tmux; fi
