@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "../api";
 import { useEvents } from "../events-context";
 import { useSeen } from "../shell/seen";
@@ -16,6 +16,14 @@ const Conversation = later(() => import("../session/Conversation"));
 const t = strings.programs;
 const names: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 const label = (kind: string) => names[kind] ?? kind;
+const refresh = "연결된 AI를 확인할 수 없습니다. 페이지를 새로고침해 주세요. 계속되면 서버 업데이트가 필요합니다.";
+const needTerminal = "AI를 연결하거나 변경하려면 터미널 탭에서 ‘새 터미널’을 여세요.";
+
+function displayHint({ state, why }: Workspace["display"]) {
+  if (state === "on") return why;
+  if (state === "starting") return t.displayStarting;
+  return `${state === "failed" ? t.displayFailed : t.displayOff} AI와 대화할 수 있지만 화면이 켜질 때까지 툴 창을 보거나 조작할 수 없습니다.`;
+}
 
 interface Props {
   workspace: Workspace;
@@ -23,8 +31,13 @@ interface Props {
   change: Change;
 }
 
+interface PaneProps extends Props {
+  onAsk: (action: "end-agent" | "switch-agent") => void;
+  onShow?: (tab: "terminal" | "tool") => void;
+}
+
 /** The agent of a workspace: what starts one, then its conversation or its terminal. */
-export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk: (action: "end-agent" | "switch-agent") => void }) {
+export function AgentPane({ workspace, agents, change, onAsk, onShow }: PaneProps) {
   const { snapshot } = useEvents();
   const seen = useSeen();
   const [starting, setStarting] = useState("");
@@ -40,6 +53,17 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
   const pane = placeIn(snapshot, agent)?.pane;
   const ai = agent?.alive && pane?.id === agent.pane && pane.agent?.kind === agent.kind ? pane.agent : null;
   const chat = Boolean(ai) && terminalFor !== instance;
+  const unversioned = Boolean(agent && !agent.version);
+  const hint = unversioned ? refresh : !workspace.terminal ? needTerminal : displayHint(workspace.display);
+  const tab = !workspace.terminal || workspace.display.state === "on" ? "terminal" : "tool";
+  const help = hint && (
+    <>
+      <p role="status">{hint}</p>
+      {onShow && !unversioned && (tab === "terminal" || workspace.display.state !== "starting") && (
+        <button className="btn" onClick={() => onShow(tab)}>{tab === "terminal" ? "터미널로 이동" : "툴 창으로 이동"}</button>
+      )}
+    </>
+  );
 
   async function start(kind: string) {
     setStarting(kind);
@@ -58,12 +82,12 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
     <>
       <div className="ws-starters" role="group" aria-label="사용할 AI 선택">
         {installed.map(({ kind }) => (
-          <button key={kind} className="btn" disabled={Boolean(starting) || !workspace.terminal} onClick={() => start(kind)}>
+          <button key={kind} className="btn" disabled={Boolean(starting) || !workspace.terminal || unversioned} onClick={() => start(kind)}>
             {t.agentStart(label(kind))}
           </button>
         ))}
       </div>
-      {starting && <p role="status">{t.agentStarting(starting)}</p>}
+      {starting && <p role="status">{t.agentStarting(label(starting))}</p>}
       <Alert text={error} />
     </>
   );
@@ -73,9 +97,9 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
       <div className="ws-note" data-testid="agent-start">
         <strong>이 작업 공간에 AI 연결</strong>
         {workspace.windows.length > 0 && <p className="ws-program-names">{openTitles(workspace.windows).join(" · ")}</p>}
-        <p>{t.agentWhat}</p>
+        {help || <p>{t.agentWhat}</p>}
         {installed.length ? starters : <p>{t.agentNone}</p>}
-        {installed.length > 0 && <p className="muted">{t.agentFolder(workspace.folder)}</p>}
+        {installed.length > 0 && workspace.terminal && <p className="muted">{t.agentFolder(workspace.folder)}</p>}
       </div>
     );
   }
@@ -83,8 +107,8 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
     <div className="ws-agent" data-testid="agent">
       <div className="ws-bar">
         {agent.version && agent.alive && workspace.terminal && installed.some((one) => one.kind !== agent.kind) ? (
-          <button className="tb-btn" onClick={() => onAsk("switch-agent")} aria-label={`AI 변경, 현재 ${label(agent.kind)}`}>
-            {label(agent.kind)} ▾
+          <button className="tb-btn" onClick={() => onAsk("switch-agent")} aria-haspopup="dialog" aria-label={`AI 변경, 현재 ${label(agent.kind)}`}>
+            {label(agent.kind)} 변경 ▾
           </button>
         ) : (
           <b>{label(agent.kind)}</b>
@@ -99,14 +123,15 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
             </button>
           </div>
         )}
-        <button className="tb-btn ws-end" disabled={Boolean(starting)} onClick={() => onAsk("end-agent")}>
+        <button className="tb-btn ws-end" aria-haspopup="dialog" disabled={Boolean(starting) || unversioned} onClick={() => onAsk("end-agent")}>
           {t.agentEnd}
         </button>
       </div>
-      {!agent.alive && (
-        <div className="ws-ended" role="status">
-          <span>{t.agentEnded(agent.kind)}</span>
-          {starters}
+      {(!agent.alive || help) && (
+        <div className="ws-ended">
+          {!agent.alive && <span role="status">{t.agentEnded(agent.kind)}</span>}
+          {help}
+          {!agent.alive && (installed.length ? starters : <p>{t.agentNone}</p>)}
         </div>
       )}
       <div className="session-body">
@@ -132,22 +157,30 @@ export function AgentPane({ workspace, agents, change, onAsk }: Props & { onAsk:
 
 /** A live update must never retarget an open confirmation to a different process. */
 export function AgentDialog({ workspace, agents, switching, change, onClose }: Props & { switching: boolean; onClose: () => void }) {
+  const warning = useId();
   const [original] = useState(workspace.agent);
   const others = agents.filter((one) => one.available && one.kind !== original?.kind);
   const [next, setNext] = useState(others[0]?.kind ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const expected = original?.version;
-  const stale = !original || original.pane !== workspace.agent?.pane || expected !== workspace.agent?.version;
-  const disabled = busy || stale || (switching && (!expected || !workspace.terminal || !others.some((one) => one.kind === next)));
+  const current = workspace.agent;
+  const stale = !original || !current || original.pane !== current.pane || expected !== current.version
+    || original.kind !== current.kind || original.alive !== current.alive || (switching && !original.alive);
+  const hint = workspace.terminal && displayHint(workspace.display);
+  let problem = "";
+  if (stale) problem = "연결된 AI가 바뀌었습니다. 현재 상태를 다시 확인해 주세요.";
+  else if (!expected) problem = refresh;
+  else if (switching && !workspace.terminal) problem = needTerminal;
+  else if (switching && !others.some((one) => one.kind === next)) problem = "선택한 AI를 지금 사용할 수 없습니다. 설치 상태를 확인하거나 다른 AI를 선택하세요.";
   async function confirm() {
-    if (disabled) return;
+    if (busy || problem || !expected) return;
     setBusy(true);
     setError("");
     const path = `/api/programs/workspaces/${workspace.id}/agent`;
     try {
       if (switching) await change(() => api.post<Workspace>(path, { kind: next, replace: true, expected }));
-      else await change(() => api.del(expected ? `${path}?expected=${encodeURIComponent(expected)}` : path));
+      else await change(() => api.del(`${path}?expected=${encodeURIComponent(expected)}`));
       onClose();
     } catch (e) {
       setError(reason(e));
@@ -158,7 +191,10 @@ export function AgentDialog({ workspace, agents, switching, change, onClose }: P
     <Dialog title={switching ? "AI 변경" : t.agentEndTitle} onClose={() => !busy && onClose()}>
       {switching ? (
         <>
-          <p>{label(original?.kind ?? "")} 작업을 끝내고 새 대화를 엽니다. 프로그램과 작업 터미널은 유지되며 이전 대화는 전달되지 않습니다.</p>
+          <p id={warning}>
+            <strong>{label(next) || "새 AI"} 실행이 확인되면 {label(original?.kind ?? "")} 터미널을 닫습니다. 저장하지 않은 작업은 사라질 수 있습니다.</strong>
+            {" "}작업 터미널과 거기서 연 프로그램은 그대로 유지됩니다. 이전 대화는 새 AI에 전달되지 않습니다.
+          </p>
           <div className="ws-starters" role="group" aria-label="새 AI 선택">
             {others.map(({ kind }) => (
               <button key={kind} className="btn" aria-pressed={next === kind} disabled={busy || stale} onClick={() => setNext(kind)}>
@@ -166,16 +202,17 @@ export function AgentDialog({ workspace, agents, switching, change, onClose }: P
               </button>
             ))}
           </div>
+          {hint && <p role="status">{hint}</p>}
         </>
       ) : (
-        <p>{t.agentEndAsk(original?.kind ?? "")}</p>
+        <p id={warning}>{t.agentEndAsk(label(original?.kind ?? ""))}</p>
       )}
-      <Alert text={stale && !busy ? "연결된 AI가 바뀌었습니다. 현재 상태를 다시 확인해 주세요." : error} />
-      <div className="actions">
-        <button className="btn" disabled={busy} onClick={onClose}>
+      <Alert text={busy ? "" : problem || error} />
+      <div className="actions ws-agent-actions">
+        <button className="btn" autoFocus disabled={busy} onClick={onClose}>
           {strings.common.cancel}
         </button>
-        <button className="btn danger" disabled={disabled} onClick={confirm}>
+        <button className="btn danger" aria-describedby={warning} disabled={busy || Boolean(problem)} onClick={confirm}>
           {busy ? strings.loading : switching ? "끝내고 변경" : t.agentEnd}
         </button>
       </div>
