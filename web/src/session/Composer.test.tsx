@@ -26,6 +26,7 @@ test("the first Codex rollout keeps the pending draft, but a different thread or
   rememberFirst(pane, target, "80");
   expect(mailbox(pane, target, "80")).toBe(initial);
   expect(mailbox(pane, { ...target, session_id: "thread-2" }, "80")).not.toBe(initial);
+  expect(mailbox(pane, pending, "80")).not.toBe(initial);
   expect(mailbox(pane, pending, "81")).not.toBe(initial);
   expect(mailbox(pane, { ...target, kind: "claude" })).not.toBe(initial);
 });
@@ -65,7 +66,7 @@ test("Codex adds the server attachment path, keeping the user's text", async () 
 test("the stop key, question answer and a queued message carry the original session", async () => {
   vi.useFakeTimers();
   const menu = {
-    title: "Allow?", context: ["command"], next: false, last: false,
+    title: "Allow?", context: ["Allow?", "command"], next: false, last: false,
     choices: [{ number: 1, label: "No", typed: false }],
   };
   vi.spyOn(api, "get").mockResolvedValue({ menu });
@@ -79,8 +80,9 @@ test("the stop key, question answer and a queued message carry the original sess
   await act(() => vi.advanceTimersByTimeAsync(400));
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByRole("group", { name: "Codex의 선택지" })).toBeTruthy();
+  expect(screen.getAllByText("Allow?")).toHaveLength(1);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "No" })); });
-  expect(post).toHaveBeenCalledWith("/api/panes/%2534/menu", { ...target, number: 1, label: "No", title: "Allow?", context: ["command"] });
+  expect(post).toHaveBeenCalledWith("/api/panes/%2534/menu", { ...target, number: 1, label: "No", title: "Allow?", context: menu.context });
   await act(async () => { outbox.send(props.mailbox, "안녕", null, { pane, target }); });
   expect(post).toHaveBeenCalledWith("/api/panes/%2534/message", { ...target, text: "안녕" });
   expect(outbox.list(mailbox(pane, { ...target, kind: "claude" }))).toEqual([]);

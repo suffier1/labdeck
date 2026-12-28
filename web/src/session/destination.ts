@@ -10,7 +10,8 @@ export function mailbox(pane: string, target: Target, processId?: string): strin
   const { kind, session_id: id } = target;
   if (kind === "codex" && processId && id) {
     const first = readPref<{ process: string; id?: string } | null>(`first.${pane}`, null);
-    if (id.startsWith("pending-") || (first?.process === processId && (!first.id || first.id === id))) return `${pane}.first.${processId}`;
+    const initial = first?.process === processId ? !first.id || first.id === id : id.startsWith("pending-");
+    if (initial) return `${pane}.first.${processId}`;
   }
   return !id && kind === "claude" ? pane : `${pane}.${kind}.${id ?? ""}`;
 }

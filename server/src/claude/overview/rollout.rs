@@ -21,21 +21,20 @@ fn short(s: &str) -> String {
 
 impl Rollout {
     pub(super) fn agents(&self, started: i64, now: i64) -> Agents {
-        let found = self.children.values().filter(|a| {
-            if a.state == Going::Running { a.changed >= started } else { a.changed >= now - ENDED_FOR }
-        });
+        let found =
+            self.children.values().filter(|a| if a.state == Going::Running { a.changed >= started } else { a.changed >= now - ENDED_FOR });
         Kept::shown(found.cloned().collect())
     }
 
     fn child(&mut self, id: &str, name: &str, state: Going, at: i64) {
-        if !safe_id(id) { return; }
+        if !safe_id(id) {
+            return;
+        }
         if self.children.len() >= 64 && !self.children.contains_key(id) {
             let Some(old) = self.children.values().min_by_key(|a| (a.state == Going::Running, a.changed)) else { return };
             self.children.remove(&old.id.clone());
         }
-        let name = if !name.is_empty() { short(name) } else {
-            self.children.get(id).map_or_else(|| id.to_string(), |a| a.name.clone())
-        };
+        let name = if !name.is_empty() { short(name) } else { self.children.get(id).map_or_else(|| id.to_string(), |a| a.name.clone()) };
         let now = (state == Going::Running).then_some(Now::Thinking);
         self.children.insert(id.into(), Agent { id: id.into(), name, state, now, changed: at });
     }
@@ -54,21 +53,27 @@ impl Rollout {
 
     fn plan(&mut self, r: &mut Reading, plan: &Value, at: i64) {
         let Some(plan) = plan.as_array() else { return };
-        self.steps = plan.iter().take(MOST_TASKS).filter_map(|row| Some(Step {
-            title: short(row["step"].as_str()?),
-            status: match row["status"].as_str()? {
-                "pending" => Progress::Pending,
-                "in_progress" => Progress::InProgress,
-                "completed" => Progress::Completed,
-                _ => return None,
-            },
-        })).collect();
+        self.steps = plan
+            .iter()
+            .take(MOST_TASKS)
+            .filter_map(|row| {
+                Some(Step {
+                    title: short(row["step"].as_str()?),
+                    status: match row["status"].as_str()? {
+                        "pending" => Progress::Pending,
+                        "in_progress" => Progress::InProgress,
+                        "completed" => Progress::Completed,
+                        _ => return None,
+                    },
+                })
+            })
+            .collect();
         self.changed = at;
         r.planned = r.request.clone();
     }
 
     pub(in crate::claude) fn take(&mut self, r: &mut Reading, line: &[u8]) {
-        let Some((ts,p)) = record(line) else { return };
+        let Some((ts, p)) = record(line) else { return };
         let at = iso(&ts).unwrap_or(r.last);
         let field = |key: &str| p[key].as_str().unwrap_or_default();
         match field("type") {
@@ -100,22 +105,30 @@ impl Rollout {
                 let args = arguments(&p);
                 let name = field("name");
                 let id = field("call_id");
-                let target = ["cmd","path","command","task_name","explanation"].iter().find_map(|key| args[*key].as_str()).unwrap_or_default();
+                let target =
+                    ["cmd", "path", "command", "task_name", "explanation"].iter().find_map(|key| args[*key].as_str()).unwrap_or_default();
                 self.active = short(id);
                 r.tool = Some(Now::Tool { name: short(name), target: short(target) });
                 if name == "update_plan" {
                     self.plan(r, &args["plan"], at);
                 }
                 if matches!(name, "spawn_agent" | "wait" | "wait_agent" | "close_agent" | "send_input" | "resume_agent" | "followup_task")
-                    && self.calls.len() < 64 && id.len() <= 200 {
-                    let arg = ["task_name","id","target","message","agent_type"].iter().find_map(|key| args[*key].as_str()).unwrap_or_default();
+                    && self.calls.len() < 64
+                    && id.len() <= 200
+                {
+                    let arg = ["task_name", "id", "target", "message", "agent_type"]
+                        .iter()
+                        .find_map(|key| args[*key].as_str())
+                        .unwrap_or_default();
                     self.calls.insert(id.into(), (name.into(), short(arg)));
                 }
             }
             "function_call_output" | "custom_tool_call_output" => {
                 let id = field("call_id");
-                if id == self.active { r.tool = None; }
-                if let Some((name,arg)) = self.calls.remove(id) {
+                if id == self.active {
+                    r.tool = None;
+                }
+                if let Some((name, arg)) = self.calls.remove(id) {
                     if let Ok(out) = serde_json::from_str::<Value>(field("output")) {
                         match name.as_str() {
                             "spawn_agent" => {

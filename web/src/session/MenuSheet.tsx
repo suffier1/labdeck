@@ -124,7 +124,8 @@ export function MenuSheet({ pane, mailbox, target, onOpenTerminal }: Props) {
   // leave the text in Claude Code's message box.
   const holds = !!ask && !handIn && menu.choices.at(-1)?.typed === false;
   /** What a question says about itself on the screen stands in the head of the card. */
-  const lines = menu ? (handIn ? [...menu.context.slice(1), menu.title] : ask ? menu.context.slice(1) : menu.context) : [];
+  const titleFirst = ask || (target?.kind === "codex" && menu && menu.context[0] === menu.title);
+  const lines = menu ? (handIn ? [...menu.context.slice(1), menu.title] : titleFirst ? menu.context.slice(1) : menu.context) : [];
   const skips = several && !handIn && ask.at <= ask.of && !ask.answered && !ticked;
   /** The button on the right does in the terminal what its name says, or it is not there. */
   const submits = !!menu && (!!handIn || menu.next || !!typed);
@@ -184,8 +185,8 @@ export function MenuSheet({ pane, mailbox, target, onOpenTerminal }: Props) {
               )}
             </div>
             <div className="menu-body">
-              {ask ? title : context}
-              {ask ? context : title}
+              {titleFirst ? title : context}
+              {titleFirst ? context : title}
               <div className="menu-choices">
                 {choices.map((choice) => choice.typed ? (
                   <div key={choice.number} className="menu-write">

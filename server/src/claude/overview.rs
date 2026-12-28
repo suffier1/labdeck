@@ -220,7 +220,11 @@ impl Kept {
         let id = located.session_id;
         // Codex paths come from live process ownership checks, never a directory match.
         let codex = super::is_codex(&located.transcript);
-        let transcript = if codex { Some(located.transcript) } else { inside(root, &located.transcript) };
+        let transcript = if codex {
+            (!located.transcript.as_os_str().is_empty()).then_some(located.transcript)
+        } else {
+            inside(root, &located.transcript)
+        };
         let key = transcript.clone().unwrap_or_default();
         let mut reading = self.readings.remove(&key).unwrap_or_else(|| Reading::new(false));
         if let Some(path) = &transcript {
@@ -279,7 +283,9 @@ impl Kept {
             agents,
             id,
         };
-        self.readings.insert(key, reading);
+        if !key.as_os_str().is_empty() {
+            self.readings.insert(key, reading);
+        }
         session
     }
 
@@ -600,6 +606,11 @@ mod tests {
         let mut w = World::new();
         let dir = w.dir.path().to_path_buf();
         let path = dir.join("rollout-2026-12-20-test.jsonl");
+        let mut pending = w.info(State::Working);
+        pending.located.transcript = PathBuf::new();
+        let empty = w.kept.look(&dir.join("missing-claude"), &dir, vec![(None, pending)], NOW);
+        assert_eq!(empty[0].kind, "codex");
+        assert!(w.kept.readings.is_empty());
         let look = |w: &mut World| {
             let mut info = w.info(State::Working);
             info.located.transcript = path.clone();

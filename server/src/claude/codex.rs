@@ -18,6 +18,9 @@ const MAX_FDS: usize = 1024;
 const MAX_META: u64 = 256 * 1024;
 
 fn foreground(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    // Check ownership before looking at arguments, also when running as root.
+    if fs::metadata(dir).ok()?.uid() != unsafe { libc::geteuid() } { return None; }
     let stat = fs::read_to_string(dir.join("stat")).ok()?;
     let (name, rest) = stat.rsplit_once(')')?;
     if !name.ends_with("(codex") {
@@ -199,8 +202,8 @@ pub(super) fn find(config: &Config, panes: &[PaneProcess<'_>], inside: &mut Hash
         if locate::pane_of(proc, pid, panes).is_some() {
             continue;
         }
-        let Some(start) = foreground(&dir) else { continue };
         let Ok(cwd) = fs::read_link(dir.join("cwd")) else { continue };
+        let Some(start) = foreground(&dir) else { continue };
         if let Some(found) = session(config, pid, &start, &cwd.to_string_lossy()) {
             if !found.transcript.as_os_str().is_empty() {
                 outside.push(found);
