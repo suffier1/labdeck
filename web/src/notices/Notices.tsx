@@ -64,7 +64,7 @@ export function Notices() {
     const place = fresh.find((candidate) => !shown.has(candidate.pane.id));
     if (place) {
       raise({
-        title: `${place.session.name} · ${strings.state[place.agent.state]}`,
+        title: `${place.session.name} · ${strings.agentName[place.agent.kind]} · ${strings.state[place.agent.state]}`,
         text: place.agent.summary,
         to: sessionPath(place.session.name, place.window.id, place.pane.id),
       });

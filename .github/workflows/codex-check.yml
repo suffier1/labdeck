@@ -1,80 +1,37 @@
-name: Isolated Codex check
+name: Codex integration
 on:
   push:
     branches: [ci/codex-support]
 permissions:
   contents: read
 jobs:
-  cli:
+  tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7
+    timeout-minutes: 25
+    env:
+      LABDECK_TMUX: /usr/bin/tmux
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get install -y tmux && npm install --prefix "$RUNNER_TEMP/cli" --no-fund --no-audit @openai/codex
-      - name: CLI and tmux, synthetic account and a loopback-only model
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: sudo apt-get install -y tmux musl-tools
+      - name: Web tests and build
+        working-directory: web
         run: |
-          export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
-          export CI=0
-          export HOME="$RUNNER_TEMP/fake" CODEX_HOME="$RUNNER_TEMP/fake/.codex"
-          mkdir -p "$CODEX_HOME"
-          cd "$HOME"
-          git init -q
-          codex --version
-          cat >"$CODEX_HOME/config.toml" <<EOF
-          model_provider = "test"
-          model = "gpt-5"
-          check_for_update_on_startup = false
-          [projects."$HOME"]
-          trust_level = "trusted"
-          [model_providers.test]
-          name = "test"
-          base_url = "http://127.0.0.1:8765"
-          wire_api = "responses"
-          EOF
-          python3 -u - <<'MODEL' &
-          from http.server import BaseHTTPRequestHandler,HTTPServer
-          import json
-          class Model(BaseHTTPRequestHandler):
-            def do_POST(self):
-              self.rfile.read(int(self.headers.get('Content-Length',0)))
-              self.send_response(200)
-              self.send_header('Content-Type','text/event-stream')
-              self.end_headers()
-              msg=dict(id="msg_test", type="message", role="assistant", content=[dict(type="output_text",text="Mocked answer")])
-              events=[dict(type="response.created",response=dict(id="resp_local")),dict(type="response.output_item.done",output_index=0,item=msg),dict(type="response.completed",response=dict(id="resp_local",output=[msg]))]
-              for d in events:
-                self.wfile.write(('event: '+d['type']+'\ndata: '+json.dumps(d)+'\n\n').encode())
-          HTTPServer(('127.0.0.1',8765),Model).serve_forever()
-          MODEL
-          tmux -L test -f /dev/null new-session -d -x 108 -y 28 "exec codex -c 'tui.terminal_title=[\"activity\",\"session-id\"]'"
-          trap 'tmux -L test kill-server || true' EXIT
-          sleep 3
-          tmux -L test capture-pane -p | tail -28
-          tmux -L test send-keys 'synthetic local test'
-          sleep 0.35
-          tmux -L test send-keys Enter
-          sleep 3
-          tmux -L test capture-pane -p | tail -28
-          tmux -L test display-message -p '#{pane_current_command} #{pane_pid} #{pane_title}'
-          ps -e -o pid,ppid,pgrp,tpgid,tty,comm | grep -E 'codex|node' || true
-          python3 - <<'PY'
-          import pathlib, os, json
-          for f in pathlib.Path('/proc').glob('[0-9]*/comm'):
-            if f.read_text().strip().startswith('codex'):
-              print(f, f.read_text(), (f.parent/'cmdline').read_bytes()[:130])
-              for task in (f.parent/'task').glob('*/children'):
-                if task.read_text().strip(): print(task,task.read_text())
-              try:
-                for a in (f.parent/'fd').iterdir():
-                  target=os.readlink(a)
-                  if 'rollout-' in target: print(a,target)
-              except OSError as e: print(e)
-          for p in pathlib.Path('.codex/sessions').rglob('*.jsonl'):
-            print(p)
-            for x in p.read_text().splitlines()[:16]:
-              d=json.loads(x)
-              print(d['type'], str(d['payload'])[:240])
-          PY
+          npm ci --no-audit --no-fund
+          npm run build
+          npx vitest run
+      - name: Linux musl tests
+        if: always()
+        run: cargo test --workspace --no-fail-fast --target x86_64-unknown-linux-musl

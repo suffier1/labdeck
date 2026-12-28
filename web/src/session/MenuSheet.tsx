@@ -5,6 +5,7 @@ import { useWide } from "../shell/useWide";
 import { strings } from "../strings";
 import { useSeen } from "../shell/seen";
 import { currentHeights, enterSends } from "./enter";
+import type { Target } from "./destination";
 
 const t = strings.chat;
 /** How often the menu is read again while it waits: Claude Code may redraw it on its own. */
@@ -46,18 +47,21 @@ interface Draft {
 
 interface Props {
   pane: string;
+  mailbox?: string;
+  target?: Target;
   onOpenTerminal: () => void;
 }
 
-/** The choices Claude Code waits on, read off the terminal, to tap instead of typing a number there. */
-export function MenuSheet({ pane, onOpenTerminal }: Props) {
+/** The choices the agent waits on, read off the terminal, to tap instead of typing a number there. */
+export function MenuSheet({ pane, mailbox, target, onOpenTerminal }: Props) {
+  const name = strings.agentName[target?.kind ?? "claude"];
   const [menu, setMenu] = useState<Menu | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const url = `/api/panes/${idPath(pane)}/menu`;
   const wide = useWide();
   // Kept on this device until it is taken, as a message is.
-  const key = `answer.${pane}`;
+  const key = `answer.${mailbox ?? pane}`;
   const [draft, setDraft] = useState(() => readPref<Draft | null>(key, null));
   function write(next: Draft | null) {
     setDraft(next);
@@ -90,7 +94,7 @@ export function MenuSheet({ pane, onOpenTerminal }: Props) {
 
   async function take(shown: Menu, answer: Answer) {
     // What it is an answer to: another prompt may be on the screen by now.
-    const body = { title: shown.title, context: shown.context, ...answer };
+    const body = { title: shown.title, context: shown.context, ...answer, ...target };
     setBusy(true);
     setNote("");
     try {
@@ -157,7 +161,7 @@ export function MenuSheet({ pane, onOpenTerminal }: Props) {
   );
 
   return (
-    <div className="composer menu" role="group" aria-label={t.menuLabel}>
+    <div className="composer menu" role="group" aria-label={t.menuLabel(name)}>
       <div className="menu-card">
         {menu && (
           <>
@@ -222,7 +226,7 @@ export function MenuSheet({ pane, onOpenTerminal }: Props) {
             </div>
           </>
         )}
-        {!menu && <div className="menu-waiting">{t.waitingNote}</div>}
+        {!menu && <div className="menu-waiting">{t.waitingNote(name)}</div>}
         {note && (
           <div className="notice bad" role="alert">
             {note}

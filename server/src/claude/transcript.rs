@@ -1,4 +1,4 @@
-//! Claude Code's transcript files: one JSON object per line, appended as the session goes.
+//! Claude Code and Codex transcripts: one JSON object per line, appended as the session goes.
 //!
 //! The files grow to hundreds of megabytes, so nothing here reads one from the
 //! start. A page is found by walking backwards from the end, line by line.
@@ -9,6 +9,17 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
+
+pub(super) mod rollout;
+pub use rollout::codex_last;
+
+fn parser(path: &Path) -> fn(&[u8], u64) -> Vec<Part> {
+    if super::is_codex(path) { rollout::parse } else { parse_line }
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    if super::is_codex(path) { super::reading::open(path) } else { File::open(path) }
+}
 
 /// How far back one page may look before giving up on finding more items.
 const SCAN_LIMIT: u64 = 8 * 1024 * 1024;
@@ -429,7 +440,8 @@ fn complete_end(file: &mut File, len: u64) -> io::Result<u64> {
 
 /// The last `limit` visible items that end before `before` (or before the end of the file).
 pub fn read_tail(path: &Path, before: Option<u64>, limit: usize) -> io::Result<Page> {
-    let mut file = match File::open(path) {
+    let parse = parser(path);
+    let mut file = match open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Page { items: Vec::new(), before: None, end: 0 })
@@ -458,7 +470,7 @@ pub fn read_tail(path: &Path, before: Option<u64>, limit: usize) -> io::Result<P
         if visible >= limit {
             extra += 1; // only still reading to find the tool a result belongs to
         }
-        let parts = parse_line(line, offset);
+        let parts = parse(line, offset);
         for part in &parts {
             match part {
                 Part::Item(item) => {
@@ -507,7 +519,8 @@ pub fn read_tail(path: &Path, before: Option<u64>, limit: usize) -> io::Result<P
 /// `{"id": <tool id>, "patch": true, "result": …, "answered": true}` for the
 /// receiver to merge into the item it already has.
 pub fn read_new(path: &Path, offset: u64) -> io::Result<(Vec<Value>, u64)> {
-    let mut file = File::open(path)?;
+    let parse = parser(path);
+    let mut file = open(path)?;
     let len = file.metadata()?.len();
     if len < offset {
         // Replaced by a shorter file. What it holds was never promised to this reader.
@@ -541,7 +554,7 @@ pub fn read_new(path: &Path, offset: u64) -> io::Result<(Vec<Value>, u64)> {
     for line in data[..last_newline].split(|b| *b == b'\n') {
         let begins = at;
         at += line.len() as u64 + 1;
-        for part in parse_line(line, begins) {
+        for part in parse(line, begins) {
             items.push(match part {
                 Part::Item(item) => item,
                 Part::Result { tool, result } => json!({"id": tool, "patch": true, "result": result, "answered": true}),
@@ -558,7 +571,7 @@ const MAX_IMAGE_LINE: u64 = 24 * 1024 * 1024;
 /// `block` the place in the message, and `part` the place inside a tool's result.
 pub fn image(path: &Path, at: u64, block: usize, part: Option<usize>) -> Option<(String, Vec<u8>)> {
     use base64::Engine;
-    let mut file = File::open(path).ok()?;
+    let mut file = open(path).ok()?;
     if at > 0 {
         let mut before = [0u8; 1];
         file.seek(SeekFrom::Start(at - 1)).ok()?;
@@ -570,6 +583,9 @@ pub fn image(path: &Path, at: u64, block: usize, part: Option<usize>) -> Option<
     file.seek(SeekFrom::Start(at)).ok()?;
     let mut line = Vec::new();
     io::BufRead::read_until(&mut io::BufReader::new(file.take(MAX_IMAGE_LINE)), b'\n', &mut line).ok()?;
+    if super::is_codex(path) {
+        return rollout::image(&line, block, part);
+    }
     let record: Value = serde_json::from_slice(&line).ok()?;
     if record["type"] != "user" {
         return None;

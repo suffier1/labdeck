@@ -93,7 +93,10 @@ export class EventsClient {
     const set = this.conversation.get(pane) ?? new Set();
     set.add(listener);
     this.conversation.set(pane, set);
-    return () => set.delete(listener);
+    return () => {
+      set.delete(listener);
+      if (!set.size) this.conversation.delete(pane);
+    };
   }
 
   /** Told when something about the workspaces changed; what it is has to be asked for. */
