@@ -324,8 +324,9 @@ pub fn empty_input(styled: &str, position: &str) -> bool {
 }
 
 /// Never submit an intervening edit, an unabsorbed paste or a collapsed preview.
-pub fn pasted_input(screen: &str, position: &str, text: &str) -> bool {
+pub fn pasted_input(styled: &str, position: &str, text: &str) -> bool {
     let Some((col, row)) = cursor(position) else { return false };
+    let Some((screen, _)) = input_style(styled, row) else { return false };
     let lines: Vec<_> = screen.lines().collect();
     let Some(visible) = lines.get(..=row) else { return false };
     let Some(start) = visible.iter().rposition(|line| line.trim_start_matches(' ').starts_with('›')) else { return false };
@@ -345,7 +346,7 @@ pub fn pasted_input(screen: &str, position: &str, text: &str) -> bool {
     }
     // A terminal column is not a byte offset for non-ASCII text.
     let at_end = if last.is_ascii() { col == padding.len() + last.len() } else { col > padding.len() };
-    at_end && remaining.is_empty() && ends_here(screen, row) && composer(screen)
+    at_end && remaining.is_empty() && ends_here(&screen, row) && composer(&screen)
 }
 
 /// Only paste into a visible composer. A permission, login, picker or unseen
@@ -540,6 +541,7 @@ mod tests {
     #[test]
     fn enter_requires_the_visible_paste_without_any_other_draft() {
         assert!(pasted_input("› Check the first sample\n\n  gpt-5 · ~", "24 0", "Check the first sample"));
+        assert!(pasted_input("\x1b[1m›\x1b[0m Check the first sample\n──\n  ? for shortcuts", "24 0", "Check the first sample"));
         assert!(pasted_input("› 두 번째 표본도 확인해 줘\n──", "26 0", "두 번째 표본도 확인해 줘"));
         assert!(pasted_input("› first\n  second\n──", "8 1", "first\nsecond"));
         assert!(pasted_input("› wrap\n  ped\n──", "5 1", "wrapped"));
