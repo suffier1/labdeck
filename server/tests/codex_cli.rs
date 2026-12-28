@@ -12,6 +12,8 @@ use axum::{extract::State, http::header, routing::post, Router};
 use common::{spawn_app_with, tmux::TestTmux};
 use serde_json::{json, Value};
 
+static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
 const TURNS: [(&str, &str); 2] = [
     ("Check the first sample", "Mocked answer one"),
     ("두 번째 표본도 확인해 줘", "Mocked answer two"),
@@ -19,6 +21,7 @@ const TURNS: [(&str, &str); 2] = [
 
 // The CLI may also request a title. Count only messages that reach the conversation.
 async fn responses(State(turn): State<Arc<AtomicUsize>>) -> ([(header::HeaderName, &'static str); 1], String) {
+    REQUESTS.fetch_add(1, Ordering::SeqCst);
     let n = turn.load(Ordering::SeqCst);
     let id = format!("resp_local_{n}");
     let msg = json!({"id":format!("msg_local_{n}"), "type":"message", "role":"assistant",
@@ -76,11 +79,19 @@ enabled = false
     std::fs::write(codex_home.join("config.toml"), config).unwrap();
 
     // A direct exec, without the runner's login, credentials or inherited model settings.
+    use std::os::unix::fs::PermissionsExt;
+    use labdeck::workspaces::agent::{command, Kind};
+    let shim = home.join("labdeck");
+    let trace = home.join("mcp.jsonl");
+    let server = env!("CARGO_BIN_EXE_labdeck");
+    std::fs::write(&shim, format!("#!/bin/sh\nset -eu\ntest \"$LABDECK_MCP_GUIDE\" = 1\ntee \"$LABDECK_WORKSPACE/mcp.jsonl\" | \"{server}\" \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = command(Kind::Codex, &shim, home).unwrap();
     let pane = tmux.run(&[
         "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "fixture", "-x", "108", "-y", "28", "-c", home.to_str().unwrap(),
         "/usr/bin/env", "-i", "TERM=xterm-256color", "LANG=C.UTF-8", "NO_PROXY=127.0.0.1", "HTTPS_PROXY=http://127.0.0.1:1",
         "HTTP_PROXY=http://127.0.0.1:1", &format!("HOME={}", home.display()), &format!("CODEX_HOME={}", codex_home.display()),
-        &format!("PATH={}", std::env::var("PATH").unwrap()), cli.to_str().unwrap(),
+        &format!("PATH={}:{}", cli.parent().unwrap().display(), std::env::var("PATH").unwrap()), "/bin/sh", "-c", &format!("exec {launch}"),
     ]);
     let client = app.login().await;
     let api = |part: &str| app.url(&format!("/api/panes/{}/{part}", pane.replace('%', "%25")));
@@ -96,6 +107,15 @@ enabled = false
             assert!(began.elapsed() < Duration::from_secs(30), "not ready: {agent}\n{}", tmux.screen(&pane));
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
+        if n == 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let seen = std::fs::read_to_string(&trace).unwrap_or_default();
+            let methods: Vec<String> = seen.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter_map(|v| v["method"].as_str().map(str::to_owned)).collect();
+            eprintln!("MCP methods: {methods:?}, requests before typing: {}", REQUESTS.load(Ordering::SeqCst));
+            assert!(methods.iter().any(|s|s=="initialize") && methods.iter().any(|s|s=="tools/list"), "{}", tmux.screen(&pane));
+            assert_eq!(REQUESTS.load(Ordering::SeqCst),0);
+        }
         let id = agent["session_id"].as_str().unwrap();
         assert!(!id.is_empty() && (n == 0 || !id.starts_with("pending-")));
         turn.store(n, Ordering::SeqCst);
