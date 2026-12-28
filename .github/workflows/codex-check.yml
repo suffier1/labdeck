@@ -38,8 +38,10 @@ jobs:
           trap 'tmux -L test kill-server || true' EXIT
           sleep 3
           tmux -L test capture-pane -p | tail -28
-          tmux -L test send-keys 'synthetic local test' Enter
-          sleep 6
+          tmux -L test send-keys 'synthetic local test'
+          sleep 0.35
+          tmux -L test send-keys Enter
+          sleep 3
           tmux -L test capture-pane -p | tail -28
           tmux -L test display-message -p '#{pane_current_command} #{pane_pid} #{pane_title}'
           ps -e -o pid,ppid,pgrp,tpgid,tty,comm | grep -E 'codex|node' || true
@@ -51,7 +53,7 @@ jobs:
               try:
                 for a in (f.parent/'fd').iterdir():
                   target=os.readlink(a)
-                  if 'rollout-' in target: print(target)
+                  if 'rollout-' in target: print(a,target)
               except OSError as e: print(e)
           for p in pathlib.Path('.codex/sessions').rglob('*.jsonl'):
             print(p)
