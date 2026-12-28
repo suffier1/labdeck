@@ -1,0 +1,25 @@
+name: Fetch public upstream Git objects for offline integration
+on:
+  push:
+    branches: [ci/upstream-1613]
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: OR0T/labdeck
+          ref: 71d424e6d1c5b745106b4ed4de4c1c45623cb3c0
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export the public Git delta from the previous upstream head
+        shell: bash
+        run: |
+          git merge-base --is-ancestor d773991f354ac53cb6e95c83a24baa8906675da4 HEAD
+          git show -s --format='%H %T' HEAD
+          git rev-list --count d773991f354ac53cb6e95c83a24baa8906675da4..HEAD
+          git rev-parse HEAD ^d773991f354ac53cb6e95c83a24baa8906675da4 | git pack-objects --stdout --thin --revs --delta-base-offset > "$RUNNER_TEMP/upstream.pack"
+          sha256sum "$RUNNER_TEMP/upstream.pack"
+          base64 -w 4096 "$RUNNER_TEMP/upstream.pack" | sed 's/^/GITDATA /'
