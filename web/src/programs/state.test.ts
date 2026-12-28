@@ -29,6 +29,14 @@ const listing = (activity: number, state: "working" | "question") =>
   }) as unknown as Snapshot;
 
 describe("a workspace's screen", () => {
+  it("does not inherit the waiting state of a different pane, session or AI", () => {
+    for (const change of [{ pane: "%9" }, { session: "$9" }, { kind: "codex" }]) {
+      const another = { ...workspace, agent: { ...workspace.agent!, ...change } };
+      expect(agentState(another, listing(1, "question"))).toContain("실행 중");
+      expect(contents(another, listing(1, "question")).agent).not.toContain("question");
+    }
+  });
+
   it("leaves both sides room to work in, also at the narrowest it is shown side by side", () => {
     expect(leftWidth(0.5, 1609)).toBe(800);
     expect(leftWidth(0, 1609)).toBe(LEFT_MIN);
